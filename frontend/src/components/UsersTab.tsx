@@ -11,6 +11,7 @@ import { ResetPasswordModal } from './ResetPasswordModal';
 import { User } from '../types';
 import { formatRoleLabel } from '../utils/constants';
 import LoadingIndicator from './LoadingIndicator';
+import { toast } from 'sonner';
 
 export function UsersTab() {
   const { users, loading: usersLoading, error: usersError, deleteUser, toggleUserActive, refetch } = useUsers();
@@ -22,10 +23,12 @@ export function UsersTab() {
 
   async function handleDelete(userId: string) {
     try {
-      await deleteUser(userId);
+      const deleted = await deleteUser(userId);
+      if (!deleted) return;
+      toast.success('Utilisateur supprimé');
       await refetch();
-    } catch (error) {
-      // Error already handled in the hook
+    } catch (error: any) {
+      toast.error(error?.message || "Impossible de supprimer l'utilisateur");
     }
   }
 

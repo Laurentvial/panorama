@@ -70,6 +70,7 @@ from django.db.models import Count, Q, F, Max
 from django.db import IntegrityError
 from django.db import connection
 from django.db import transaction as db_transaction
+from django.db.utils import OperationalError, ProgrammingError
 from django.core.exceptions import ObjectDoesNotExist
 from urllib.parse import quote
 import secrets
@@ -958,10 +959,10 @@ def get_user_data_for_log(django_user, user_details=None):
         if user_details.phone:
             user_data['phone'] = user_details.phone
         
-        # Get team ID if user is in a team
+        # Use team_id to avoid RelatedObjectDoesNotExist if the team row is gone
         team_member = user_details.team_memberships.first()
-        if team_member:
-            user_data['teamId'] = team_member.team.id
+        if team_member and team_member.team_id:
+            user_data['teamId'] = team_member.team_id
     
     return user_data
 
@@ -3934,6 +3935,19 @@ def get_current_user(request):
         )
 
 
+def _empty_notification_list_response(page=1, limit=20):
+    return {
+        'notifications': [],
+        'unreadCount': 0,
+        'pagination': {
+            'page': page,
+            'limit': limit,
+            'total': 0,
+            'totalPages': 1,
+        },
+    }
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def notification_list(request):
@@ -3952,50 +3966,58 @@ def notification_list(request):
     except (ValueError, TypeError):
         page = 1
         limit = 20
-    qs = AppNotification.objects.filter(
-        recipient_type=AppNotification.RECIPIENT_CRM_USER,
-        recipient_user=request.user,
-    ).order_by('-created_at')
-    client_ids = _get_client_ids_user_has_access_to(request)
-    if client_ids is not None:
-        filtered = []
-        for n in qs:
-            cid = (n.payload or {}).get('client_id') if isinstance(n.payload, dict) else None
-            if cid is None or cid in client_ids:
-                filtered.append(n)
-        total = len(filtered)
-        unread_count = sum(1 for n in filtered if not n.read)
-        offset = (page - 1) * limit
-        items = filtered[offset:offset + limit]
-    else:
-        total = qs.count()
-        unread_count = qs.filter(read=False).count()
-        offset = (page - 1) * limit
-        items = qs[offset:offset + limit]
-    serializer = AppNotificationSerializer(items, many=True)
-    return Response({
-        'notifications': serializer.data,
-        'unreadCount': unread_count,
-        'pagination': {
-            'page': page,
-            'limit': limit,
-            'total': total,
-            'totalPages': (total + limit - 1) // limit if limit > 0 else 1,
-        },
-    })
+    try:
+        qs = AppNotification.objects.filter(
+            recipient_type=AppNotification.RECIPIENT_CRM_USER,
+            recipient_user=request.user,
+        ).order_by('-created_at')
+        client_ids = _get_client_ids_user_has_access_to(request)
+        if client_ids is not None:
+            filtered = []
+            for n in qs:
+                cid = (n.payload or {}).get('client_id') if isinstance(n.payload, dict) else None
+                if cid is None or cid in client_ids:
+                    filtered.append(n)
+            total = len(filtered)
+            unread_count = sum(1 for n in filtered if not n.read)
+            offset = (page - 1) * limit
+            items = filtered[offset:offset + limit]
+        else:
+            total = qs.count()
+            unread_count = qs.filter(read=False).count()
+            offset = (page - 1) * limit
+            items = qs[offset:offset + limit]
+        serializer = AppNotificationSerializer(items, many=True)
+        return Response({
+            'notifications': serializer.data,
+            'unreadCount': unread_count,
+            'pagination': {
+                'page': page,
+                'limit': limit,
+                'total': total,
+                'totalPages': (total + limit - 1) // limit if limit > 0 else 1,
+            },
+        })
+    except (ProgrammingError, OperationalError):
+        logger.exception("notification_list failed")
+        return Response(_empty_notification_list_response(page, limit))
 
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def notification_unread_messages_count(request):
     """Count of unread message_from_client notifications for the current CRM user."""
-    count = AppNotification.objects.filter(
-        recipient_type=AppNotification.RECIPIENT_CRM_USER,
-        recipient_user=request.user,
-        notification_type=AppNotification.TYPE_MESSAGE_FROM_CLIENT,
-        read=False,
-    ).count()
-    return Response({'unreadCount': count})
+    try:
+        count = AppNotification.objects.filter(
+            recipient_type=AppNotification.RECIPIENT_CRM_USER,
+            recipient_user=request.user,
+            notification_type=AppNotification.TYPE_MESSAGE_FROM_CLIENT,
+            read=False,
+        ).count()
+        return Response({'unreadCount': count})
+    except (ProgrammingError, OperationalError):
+        logger.exception("notification_unread_messages_count failed")
+        return Response({'unreadCount': 0})
 
 
 @api_view(['PATCH'])
@@ -4242,29 +4264,118 @@ def user_list(request):
 
 
 
+def _django_user_for_details(user_details):
+    """Return the linked auth user, or None if the OneToOne is broken."""
+    try:
+        return user_details.django_user
+    except (ObjectDoesNotExist, AttributeError):
+        return None
+
+
+def _detach_user_profile_photo(user_details):
+    """
+    Clear the profile photo in DB so cascade delete does not call storage.
+    S3/Cloudinary leftovers (missing objects, 403 on HeadObject, full URLs) otherwise
+    abort django_user.delete() with a 500.
+    """
+    photo_name = ''
+    try:
+        photo_name = (user_details.profile_photo.name or '') if user_details.profile_photo else ''
+    except Exception:
+        photo_name = ''
+    UserDetails.objects.filter(pk=user_details.pk).update(profile_photo='')
+    # Keep the in-memory instance in sync so instance.delete() does not hit storage.
+    user_details.profile_photo = ''
+    return photo_name
+
+
+def _delete_legacy_event_rows_for_user(user_pk):
+    """Remove rows from api_event if that table survived the Event model deletion."""
+    try:
+        table_names = set(connection.introspection.table_names())
+        if 'api_event' not in table_names:
+            return
+        with connection.cursor() as cursor:
+            cursor.execute('DELETE FROM api_event WHERE "userId_id" = %s', [user_pk])
+    except Exception:
+        logger.warning("Could not clean legacy api_event rows for user %s", user_pk, exc_info=True)
+
+
+def _unlink_user_relations(django_user, user_details):
+    """Delete or null related rows before removing the auth user."""
+    TeamMember.objects.filter(user_id=user_details.pk).delete()
+    Note.objects.filter(userId=django_user).delete()
+    AppNotification.objects.filter(recipient_user=django_user).delete()
+    Log.objects.filter(user_id=django_user).update(user_id=None)
+    ClientConversation.objects.filter(manager_user=django_user).update(manager_user=None)
+    ClientChatMessage.objects.filter(manager_user=django_user).update(manager_user=None)
+    ClientDocument.objects.filter(uploaded_by=django_user).update(uploaded_by=None)
+    NewsPost.objects.filter(author=django_user).update(author=None)
+    PositionDeletionRecord.objects.filter(actor_user=django_user).update(actor_user=None)
+    _delete_legacy_event_rows_for_user(django_user.pk)
+
+
 @api_view(['DELETE'])
 @permission_classes([IsAuthenticated])
 def user_delete(request, user_id):
     user_details = get_object_or_404(UserDetails, id=user_id)
-    
-    # Get old value before deletion for logging
+    django_user = _django_user_for_details(user_details)
+
+    if django_user and request.user.is_authenticated and django_user.pk == getattr(request.user, 'pk', None):
+        return Response(
+            {'error': 'Vous ne pouvez pas supprimer votre propre compte.'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     old_value = {}
-    if user_details.django_user:
-        old_value = get_user_data_for_log(user_details.django_user, user_details)
-    
-    # Delete the user
-    if user_details.django_user:
-        user_details.django_user.delete()
-    
-    # Create log entry
+    try:
+        if django_user:
+            old_value = get_user_data_for_log(django_user, user_details)
+    except Exception:
+        logger.exception("Failed to snapshot user %s before delete", user_id)
+
+    photo_name = ''
+    try:
+        with db_transaction.atomic():
+            photo_name = _detach_user_profile_photo(user_details)
+            if django_user:
+                _unlink_user_relations(django_user, user_details)
+                django_user.delete()
+            else:
+                TeamMember.objects.filter(user_id=user_details.pk).delete()
+                user_details.delete()
+    except IntegrityError:
+        logger.exception("Integrity error deleting user %s", user_id)
+        return Response(
+            {'error': "Impossible de supprimer cet utilisateur car des données y sont encore liées."},
+            status=status.HTTP_409_CONFLICT,
+        )
+    except Exception:
+        logger.exception("Failed to delete user %s", user_id)
+        return Response(
+            {'error': "Impossible de supprimer cet utilisateur."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
+    if photo_name:
+        try:
+            UserDetails._meta.get_field('profile_photo').storage.delete(photo_name)
+        except Exception:
+            logger.warning(
+                "Could not delete profile photo %s for user %s",
+                photo_name,
+                user_id,
+                exc_info=True,
+            )
+
     create_log_entry(
         event_type='deleteUser',
-        user_id=request.user,
+        user_id=request.user if getattr(request.user, 'is_authenticated', False) else None,
         request=request,
         old_value=old_value,
-        new_value={}  # No new value for deletion
+        new_value={}
     )
-    
+
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 @api_view(['POST'])

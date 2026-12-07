@@ -66,18 +66,16 @@ export function useUsers() {
   }, [loadUsers]);
 
   const deleteUser = useCallback(async (userId: string) => {
-    if (!confirm('Êtes-vous sûr de vouloir supprimer cet utilisateur ?')) return;
-    
-    try {
-      await apiCall(`/api/users/${userId}/`, { method: 'DELETE' });
-      // Invalidate caches and force refresh
-      usersCache = [];
-      usersCacheTime = 0;
-      clearApiCache('/api/users');
-      await loadUsers(true);
-    } catch (err) {
-      throw err;
+    if (!confirm('Êtes-vous sûr de vouloir supprimer cet utilisateur ?')) {
+      return false;
     }
+
+    await apiCall(`/api/users/${userId}/`, { method: 'DELETE' });
+    usersCache = [];
+    usersCacheTime = 0;
+    clearApiCache('/api/users');
+    await loadUsers(true);
+    return true;
   }, [loadUsers]);
 
   const toggleUserActive = useCallback(async (userId: string) => {
