@@ -1097,22 +1097,29 @@ class AssetSerializer(serializers.ModelSerializer):
     def get_logoUrl(self, obj):
         """Proxy logo URLs so external assets (Clearbit, CoinGecko, etc.) and our MinIO load reliably on platform."""
         request = self.context.get('request')
-        return _get_proxy_url_for_logo(request, obj.logo_url)
+        try:
+            return _get_proxy_url_for_logo(request, getattr(obj, 'logo_url', None))
+        except Exception:
+            return None
     
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        ret['default'] = bool(instance.default)
-        ret['createdAt'] = instance.created_at
-        ret['updatedAt'] = instance.updated_at
-        if instance.last_price:
-            ret['lastPrice'] = float(instance.last_price)
-        if instance.price_change:
-            ret['priceChange'] = float(instance.price_change)
-        if instance.price_change_percent:
-            ret['priceChangePercent'] = float(instance.price_change_percent)
-        if instance.market_cap is not None:
+        ret['default'] = bool(getattr(instance, 'default', False))
+        ret['createdAt'] = getattr(instance, 'created_at', None)
+        ret['updatedAt'] = getattr(instance, 'updated_at', None)
+        last_price = getattr(instance, 'last_price', None)
+        if last_price:
+            ret['lastPrice'] = float(last_price)
+        price_change = getattr(instance, 'price_change', None)
+        if price_change:
+            ret['priceChange'] = float(price_change)
+        price_change_percent = getattr(instance, 'price_change_percent', None)
+        if price_change_percent:
+            ret['priceChangePercent'] = float(price_change_percent)
+        market_cap = getattr(instance, 'market_cap', None)
+        if market_cap is not None:
             try:
-                ret['marketCap'] = int(instance.market_cap)
+                ret['marketCap'] = int(market_cap)
             except Exception:
                 pass
         return ret
@@ -1160,7 +1167,7 @@ class RIBSerializer(serializers.ModelSerializer):
     branchCode = serializers.CharField(source='branch_code', required=False, allow_blank=True)
     accountNumber = serializers.CharField(source='account_number', required=False, allow_blank=True)
     ribKey = serializers.CharField(source='rib_key', required=False, allow_blank=True)
-    motif = serializers.CharField(required=True, allow_blank=False, max_length=512)
+    motif = serializers.CharField(required=False, allow_blank=True, max_length=512)
     
     class Meta:
         model = RIB
@@ -1169,15 +1176,16 @@ class RIBSerializer(serializers.ModelSerializer):
     
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        ret['bankName'] = instance.bank_name
-        ret['accountHolder'] = instance.account_holder
-        ret['bankCode'] = instance.bank_code
-        ret['branchCode'] = instance.branch_code
-        ret['accountNumber'] = instance.account_number
-        ret['ribKey'] = instance.rib_key
-        ret['default'] = bool(instance.default)
-        ret['createdAt'] = instance.created_at
-        ret['updatedAt'] = instance.updated_at
+        ret['bankName'] = getattr(instance, 'bank_name', '') or ''
+        ret['accountHolder'] = getattr(instance, 'account_holder', '') or ''
+        ret['bankCode'] = getattr(instance, 'bank_code', '') or ''
+        ret['branchCode'] = getattr(instance, 'branch_code', '') or ''
+        ret['accountNumber'] = getattr(instance, 'account_number', '') or ''
+        ret['ribKey'] = getattr(instance, 'rib_key', '') or ''
+        ret['motif'] = getattr(instance, 'motif', '') or ''
+        ret['default'] = bool(getattr(instance, 'default', False))
+        ret['createdAt'] = getattr(instance, 'created_at', None)
+        ret['updatedAt'] = getattr(instance, 'updated_at', None)
         return ret
 
 class ReferralProspectCreateSerializer(serializers.Serializer):
@@ -1202,7 +1210,10 @@ class ClientRIBSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         ret = super().to_representation(instance)
         ret['clientId'] = instance.client.id
-        ret['rib'] = RIBSerializer(instance.rib).data
+        try:
+            ret['rib'] = RIBSerializer(instance.rib).data if instance.rib_id else None
+        except Exception:
+            ret['rib'] = None
         ret['createdAt'] = instance.created_at
         ret['updatedAt'] = instance.updated_at
         return ret
@@ -1224,12 +1235,12 @@ class WalletSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        ret['assetSymbol'] = instance.asset_symbol
-        ret['walletAddress'] = instance.wallet_address
-        ret['memoOrTag'] = instance.memo_or_tag
-        ret['default'] = bool(instance.default)
-        ret['createdAt'] = instance.created_at
-        ret['updatedAt'] = instance.updated_at
+        ret['assetSymbol'] = getattr(instance, 'asset_symbol', '') or ''
+        ret['walletAddress'] = getattr(instance, 'wallet_address', '') or ''
+        ret['memoOrTag'] = getattr(instance, 'memo_or_tag', '') or ''
+        ret['default'] = bool(getattr(instance, 'default', False))
+        ret['createdAt'] = getattr(instance, 'created_at', None)
+        ret['updatedAt'] = getattr(instance, 'updated_at', None)
         return ret
 
 
@@ -1248,7 +1259,10 @@ class ClientWalletSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         ret = super().to_representation(instance)
         ret['clientId'] = instance.client.id
-        ret['wallet'] = WalletSerializer(instance.wallet).data
+        try:
+            ret['wallet'] = WalletSerializer(instance.wallet).data if instance.wallet_id else None
+        except Exception:
+            ret['wallet'] = None
         ret['createdAt'] = instance.created_at
         ret['updatedAt'] = instance.updated_at
         return ret
@@ -1256,23 +1270,30 @@ class ClientWalletSerializer(serializers.ModelSerializer):
 class UsefulLinkSerializer(serializers.ModelSerializer):
     createdAt = serializers.DateTimeField(source='created_at', read_only=True)
     updatedAt = serializers.DateTimeField(source='updated_at', read_only=True)
+    image = serializers.SerializerMethodField()
     imageUrl = serializers.SerializerMethodField()
+    url = serializers.CharField(required=True, allow_blank=False)
     
     class Meta:
         model = UsefulLink
         fields = ['id', 'name', 'url', 'description', 'image', 'imageUrl', 'button', 'default', 'createdAt', 'updatedAt']
-        read_only_fields = ['id', 'createdAt', 'updatedAt', 'imageUrl']
+        read_only_fields = ['id', 'createdAt', 'updatedAt', 'imageUrl', 'image']
+    
+    def get_image(self, obj):
+        return self.get_imageUrl(obj)
     
     def get_imageUrl(self, obj):
         request = self.context.get('request')
-        return _get_media_url_for_field(request, obj.image)
+        try:
+            return _get_media_url_for_field(request, getattr(obj, 'image', None))
+        except Exception:
+            return None
     
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        ret['default'] = bool(instance.default)
-        ret['createdAt'] = instance.created_at
-        ret['updatedAt'] = instance.updated_at
-        # Note: imageUrl is handled by get_imageUrl method, no need to override here
+        ret['default'] = bool(getattr(instance, 'default', False))
+        ret['createdAt'] = getattr(instance, 'created_at', None)
+        ret['updatedAt'] = getattr(instance, 'updated_at', None)
         return ret
 
 class ClientUsefulLinkSerializer(serializers.ModelSerializer):
@@ -1290,9 +1311,13 @@ class ClientUsefulLinkSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         ret = super().to_representation(instance)
         ret['clientId'] = instance.client.id
-        # Pass the request context to UsefulLinkSerializer so it can build absolute URLs
         request = self.context.get('request')
-        ret['usefulLink'] = UsefulLinkSerializer(instance.useful_link, context={'request': request}).data
+        try:
+            ret['usefulLink'] = UsefulLinkSerializer(
+                instance.useful_link, context={'request': request}
+            ).data if instance.useful_link_id else None
+        except Exception:
+            ret['usefulLink'] = None
         ret['createdAt'] = instance.created_at
         ret['updatedAt'] = instance.updated_at
         return ret
@@ -1481,10 +1506,17 @@ class ProductSerializer(serializers.ModelSerializer):
             'createdAt', 'updatedAt'
         ]
         read_only_fields = ['id', 'createdAt', 'updatedAt', 'imageUrl', 'technicalSheetUrl']
+        extra_kwargs = {
+            'image': {'use_url': False, 'required': False, 'allow_null': True},
+            'technical_sheet': {'use_url': False, 'required': False, 'allow_null': True},
+        }
     
     def get_imageUrl(self, obj):
         request = self.context.get('request')
-        image_url = _get_media_url_for_field(request, obj.image)
+        try:
+            image_url = _get_media_url_for_field(request, getattr(obj, 'image', None))
+        except Exception:
+            image_url = None
         if image_url:
             return image_url
 
@@ -1501,28 +1533,38 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_technicalSheetUrl(self, obj):
         request = self.context.get('request')
-        return _get_media_url_for_field(request, obj.technical_sheet)
+        try:
+            return _get_media_url_for_field(request, getattr(obj, 'technical_sheet', None))
+        except Exception:
+            return None
 
     def get_assetAllocations(self, obj):
         request = self.context.get('request')
-        allocations = ProductAssetAllocation.objects.filter(product=obj).select_related('asset').order_by('created_at')
-        return [
-            {
-                'id': alloc.id,
-                'assetId': alloc.asset.id,
-                'assetName': alloc.asset.name,
-                'assetType': alloc.asset.type,
-                'proportion': float(alloc.proportion) if alloc.proportion is not None else 0,
-                'asset': {
-                    'id': alloc.asset.id,
-                    'name': alloc.asset.name,
-                    'reference': alloc.asset.reference or '',
-                    'type': alloc.asset.type,
-                    'logoUrl': _get_proxy_url_for_logo(request, alloc.asset.logo_url) or '',
-                }
-            }
-            for alloc in allocations
-        ]
+        try:
+            allocations = ProductAssetAllocation.objects.filter(product=obj).select_related('asset').order_by('created_at')
+        except Exception:
+            return []
+        items = []
+        for alloc in allocations:
+            try:
+                asset = alloc.asset
+                items.append({
+                    'id': alloc.id,
+                    'assetId': asset.id,
+                    'assetName': asset.name,
+                    'assetType': asset.type,
+                    'proportion': float(alloc.proportion) if alloc.proportion is not None else 0,
+                    'asset': {
+                        'id': asset.id,
+                        'name': asset.name,
+                        'reference': asset.reference or '',
+                        'type': asset.type,
+                        'logoUrl': _get_proxy_url_for_logo(request, asset.logo_url) or '',
+                    }
+                })
+            except Exception:
+                continue
+        return items
     
     def to_internal_value(self, data):
         # Convert camelCase to snake_case for backend compatibility
@@ -1561,10 +1603,14 @@ class ProductSerializer(serializers.ModelSerializer):
     
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        ret['categoryId'] = instance.category.id if instance.category else None
-        ret['categoryTitle'] = instance.category.title if instance.category else None
-        ret['createdAt'] = instance.created_at
-        ret['updatedAt'] = instance.updated_at
+        try:
+            category = instance.category
+        except Exception:
+            category = None
+        ret['categoryId'] = category.id if category else None
+        ret['categoryTitle'] = category.title if category else None
+        ret['createdAt'] = getattr(instance, 'created_at', None)
+        ret['updatedAt'] = getattr(instance, 'updated_at', None)
         # Convert snake_case to camelCase for frontend compatibility
         # no_profitability is now a boolean (True = no profitability, False = has profitability)
         ret['noProfitability'] = ret.pop('no_profitability', True)
@@ -1582,13 +1628,14 @@ class ProductSerializer(serializers.ModelSerializer):
         # Type is now a real field in the model, so it's already in ret
         # Handle image URL - get_imageUrl already handles proxy URL conversion
         # Just ensure None values are handled correctly
-        if not instance.image:
+        if not getattr(instance, 'image', None):
             ret['imageUrl'] = None
         elif ret.get('imageUrl') == '':
             ret['imageUrl'] = None
+        ret['image'] = ret.get('imageUrl')
         # Fiche technique (PDF)
         ret['technicalSheetUrl'] = ret.get('technicalSheetUrl') or None
-        if not instance.technical_sheet:
+        if not getattr(instance, 'technical_sheet', None):
             ret['technicalSheetUrl'] = None
         elif ret.get('technicalSheetUrl') == '':
             ret['technicalSheetUrl'] = None
@@ -1862,18 +1909,26 @@ class ClientDocumentSerializer(serializers.ModelSerializer):
             'transactionId', 'productId', 'productName',
         ]
         extra_kwargs = {
-            'transaction': {'write_only': True, 'required': False}
+            'transaction': {'write_only': True, 'required': False},
+            'file': {'use_url': False, 'required': False, 'allow_null': True},
         }
     
     def get_fileUrl(self, obj):
         """Retourne l'URL du fichier (via proxy quand S3 pour éviter CORS)"""
         request = self.context.get('request')
-        return _get_media_url_for_field(request, obj.file) or ''
+        try:
+            return _get_media_url_for_field(request, getattr(obj, 'file', None)) or ''
+        except Exception:
+            return ''
     
     def get_uploadedByName(self, obj):
         """Retourne le nom de l'utilisateur qui a uploadé le document"""
-        if obj.uploaded_by:
-            return f"{obj.uploaded_by.first_name} {obj.uploaded_by.last_name}".strip() or obj.uploaded_by.username
+        try:
+            uploaded_by = obj.uploaded_by
+        except Exception:
+            return ''
+        if uploaded_by:
+            return f"{uploaded_by.first_name} {uploaded_by.last_name}".strip() or uploaded_by.username
         return ''
 
     def get_productId(self, obj):
@@ -1885,12 +1940,21 @@ class ClientDocumentSerializer(serializers.ModelSerializer):
     
     def to_representation(self, instance):
         ret = super().to_representation(instance)
-        # Convertir les champs en camelCase
-        ret['documentType'] = instance.document_type
-        ret['uploadedBy'] = instance.uploaded_by.id if instance.uploaded_by else None
-        ret['transactionId'] = instance.transaction.id if instance.transaction else None
+        ret['documentType'] = getattr(instance, 'document_type', '') or ''
+        try:
+            ret['uploadedBy'] = instance.uploaded_by.id if instance.uploaded_by else None
+        except Exception:
+            ret['uploadedBy'] = None
+        try:
+            ret['transactionId'] = instance.transaction.id if instance.transaction else None
+        except Exception:
+            ret['transactionId'] = None
         ret['productId'] = instance.product_id if getattr(instance, 'product_id', None) else None
-        ret['productName'] = instance.product.name if getattr(instance, 'product', None) else ''
+        try:
+            ret['productName'] = instance.product.name if getattr(instance, 'product', None) else ''
+        except Exception:
+            ret['productName'] = ''
+        ret['file'] = ret.get('fileUrl') or None
         return ret
     
     def create(self, validated_data):

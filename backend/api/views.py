@@ -78,6 +78,82 @@ import logging
 
 logger = logging.getLogger(__name__)
 
+
+def _db_table_columns(table_name):
+    """Column names actually present on a table (white-label DBs may lag migrations)."""
+    try:
+        with connection.cursor() as cursor:
+            desc = connection.introspection.get_table_description(cursor, table_name)
+        return {getattr(col, 'name', '') for col in desc if getattr(col, 'name', '')}
+    except Exception:
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return set()
+
+
+def _safe_queryset_list(queryset):
+    """Evaluate a queryset; missing tables/columns return [] instead of 500."""
+    model = getattr(queryset, 'model', None)
+    model_name = getattr(model, '__name__', 'queryset')
+    missing_fields = []
+    try:
+        columns = _db_table_columns(model._meta.db_table) if model is not None else set()
+    except Exception:
+        columns = set()
+    if model is not None and columns:
+        missing_fields = [f for f in model._meta.concrete_fields if f.column not in columns]
+        if missing_fields:
+            queryset = queryset.defer(*[f.attname for f in missing_fields])
+    try:
+        instances = list(queryset)
+    except (ProgrammingError, OperationalError):
+        logger.exception("Query failed for %s", model_name)
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return []
+    except Exception:
+        logger.exception("Query failed for %s", model_name)
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return []
+    if missing_fields:
+        for instance in instances:
+            for field in missing_fields:
+                try:
+                    default = field.get_default()
+                except Exception:
+                    default = None
+                try:
+                    setattr(instance, field.attname, default)
+                except Exception:
+                    pass
+    return instances
+
+
+def _safe_serialize_many(instances, serializer_class, request=None, extra_context=None):
+    """Serialize items one-by-one so a single bad row cannot 500 the list."""
+    context = dict(extra_context or {})
+    if request is not None:
+        context['request'] = request
+    items = []
+    for instance in instances:
+        try:
+            items.append(serializer_class(instance, context=context).data)
+        except Exception:
+            logger.exception(
+                "Skipping %s %s during serialization",
+                serializer_class.__name__,
+                getattr(instance, 'pk', None),
+            )
+    return items
+
+
 PLATFORM_LOG_ORIGIN_CLIENT_LOGIN = 'client_login'
 PLATFORM_LOG_ORIGIN_OTP_LOGIN = 'otp_login'
 PLATFORM_LOG_ORIGIN_CRM_IMPERSONATION = 'crm_impersonation'
@@ -4719,9 +4795,8 @@ def asset_list(request):
             Q(type__icontains=search_query)
         )
     
-    assets = assets.order_by('type', 'name')
-    serializer = AssetSerializer(assets, many=True, context={'request': request})
-    return Response({'assets': serializer.data})
+    assets = _safe_queryset_list(assets.order_by('type', 'name'))
+    return Response({'assets': _safe_serialize_many(assets, AssetSerializer, request)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -7100,9 +7175,8 @@ def assets_supported_indices(request):
 @permission_classes([IsAuthenticated])
 def rib_list(request):
     """Liste tous les RIBs disponibles"""
-    ribs = RIB.objects.all().order_by('name')
-    serializer = RIBSerializer(ribs, many=True)
-    return Response({'ribs': serializer.data})
+    ribs = _safe_queryset_list(RIB.objects.all().order_by('name'))
+    return Response({'ribs': _safe_serialize_many(ribs, RIBSerializer)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -7142,9 +7216,8 @@ def rib_delete(request, rib_id):
 @permission_classes([IsAuthenticated])
 def wallet_list(request):
     """Liste tous les wallets crypto disponibles"""
-    wallets = Wallet.objects.all().order_by('name')
-    serializer = WalletSerializer(wallets, many=True)
-    return Response({'wallets': serializer.data})
+    wallets = _safe_queryset_list(Wallet.objects.all().order_by('name'))
+    return Response({'wallets': _safe_serialize_many(wallets, WalletSerializer)})
 
 
 @api_view(['POST'])
@@ -7235,8 +7308,8 @@ def client_ribs(request, client_id):
     # Plateforme client : un seul RIB catalogue exposé (évite les doublons historiques).
     if token.startswith('client_'):
         client_ribs_qs = client_ribs_qs[:1]
-    serializer = ClientRIBSerializer(client_ribs_qs, many=True)
-    return Response({'ribs': serializer.data})
+    client_ribs = _safe_queryset_list(client_ribs_qs)
+    return Response({'ribs': _safe_serialize_many(client_ribs, ClientRIBSerializer)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -7343,8 +7416,8 @@ def client_wallets(request, client_id):
     )
     if token.startswith('client_'):
         client_wallets_qs = client_wallets_qs[:1]
-    serializer = ClientWalletSerializer(client_wallets_qs, many=True)
-    return Response({'wallets': serializer.data})
+    client_wallets = _safe_queryset_list(client_wallets_qs)
+    return Response({'wallets': _safe_serialize_many(client_wallets, ClientWalletSerializer)})
 
 
 @api_view(['POST'])
@@ -7458,9 +7531,10 @@ def client_documents(request, client_id):
     if document_type and document_type in allowed_doc_types:
         documents = documents.filter(document_type=document_type)
     
-    documents = documents.order_by(F('document_created_on').desc(nulls_last=True), '-created_at')
-    serializer = ClientDocumentSerializer(documents, many=True, context={'request': request})
-    return Response({'documents': serializer.data})
+    documents = _safe_queryset_list(
+        documents.order_by(F('document_created_on').desc(nulls_last=True), '-created_at')
+    )
+    return Response({'documents': _safe_serialize_many(documents, ClientDocumentSerializer, request)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -7788,9 +7862,8 @@ def client_document_replace(request, client_id, document_id):
 @permission_classes([IsAuthenticated])
 def useful_link_list(request):
     """Liste tous les liens utiles disponibles"""
-    useful_links = UsefulLink.objects.all().order_by('name')
-    serializer = UsefulLinkSerializer(useful_links, many=True, context={'request': request})
-    return Response({'usefulLinks': serializer.data})
+    useful_links = _safe_queryset_list(UsefulLink.objects.all().order_by('name'))
+    return Response({'usefulLinks': _safe_serialize_many(useful_links, UsefulLinkSerializer, request)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -7981,9 +8054,10 @@ def client_useful_links_current(request):
     if not client.active:
         return Response({'error': 'Accès refusé'}, status=status.HTTP_403_FORBIDDEN)
 
-    client_useful_links = ClientUsefulLink.objects.filter(client=client).select_related('useful_link')
-    serializer = ClientUsefulLinkSerializer(client_useful_links, many=True, context={'request': request})
-    return Response({'usefulLinks': serializer.data})
+    client_useful_links = _safe_queryset_list(
+        ClientUsefulLink.objects.filter(client=client).select_related('useful_link')
+    )
+    return Response({'usefulLinks': _safe_serialize_many(client_useful_links, ClientUsefulLinkSerializer, request)})
 
 
 @api_view(['GET'])
@@ -8025,9 +8099,10 @@ def client_useful_links(request, client_id):
         if err:
             return err
 
-    client_useful_links = ClientUsefulLink.objects.filter(client=client).select_related('useful_link')
-    serializer = ClientUsefulLinkSerializer(client_useful_links, many=True, context={'request': request})
-    return Response({'usefulLinks': serializer.data})
+    client_useful_links = _safe_queryset_list(
+        ClientUsefulLink.objects.filter(client=client).select_related('useful_link')
+    )
+    return Response({'usefulLinks': _safe_serialize_many(client_useful_links, ClientUsefulLinkSerializer, request)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -12901,9 +12976,8 @@ def category_list(request):
         # No token provided - allow public access to categories list
         pass
     
-    categories = ProductCategory.objects.all().order_by('title')
-    serializer = ProductCategorySerializer(categories, many=True)
-    return Response({'categories': serializer.data})
+    categories = _safe_queryset_list(ProductCategory.objects.all().order_by('title'))
+    return Response({'categories': _safe_serialize_many(categories, ProductCategorySerializer)})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -12987,17 +13061,16 @@ def product_list(request):
         # No token provided - allow public access to products list
         pass
     
-    products = Product.objects.all().order_by('-created_at')
+    products = _safe_queryset_list(Product.objects.all().order_by('-created_at'))
     is_client_access = bool(token and token.startswith('client_'))
-    serializer = ProductSerializer(
-        products,
-        many=True,
-        context={
-            'request': request,
-            'resolve_text_variables': is_client_access,
-        },
-    )
-    return Response({'products': serializer.data})
+    return Response({
+        'products': _safe_serialize_many(
+            products,
+            ProductSerializer,
+            request,
+            extra_context={'resolve_text_variables': is_client_access},
+        )
+    })
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
@@ -15449,13 +15522,13 @@ def news_create(request):
         title = content = source_name = article_url = ''
         published = True
 
-    post = NewsPost.objects.create(
+    post = _create_news_post(
         id=news_id,
         title=title or 'Sans titre',
         content=content,
         source_name=source_name,
-        article_url=article_url,
-        author=request.user if request.user.is_authenticated else None,
+        article_url=_safe_news_article_url(article_url),
+        author=request.user if getattr(request.user, 'is_authenticated', False) else None,
         published=published,
     )
     if 'image' in request.FILES:
@@ -15550,6 +15623,102 @@ def news_fetch_from_api(request):
         )
 
 
+_NEWS_POST_DB_COLUMNS = None
+
+
+def _newspost_db_columns():
+    """Column names actually present on api_newspost (white-label DBs may lag migrations)."""
+    global _NEWS_POST_DB_COLUMNS
+    if _NEWS_POST_DB_COLUMNS is not None:
+        return _NEWS_POST_DB_COLUMNS
+    try:
+        with connection.cursor() as cursor:
+            desc = connection.introspection.get_table_description(cursor, NewsPost._meta.db_table)
+        _NEWS_POST_DB_COLUMNS = {getattr(col, 'name', '') for col in desc if getattr(col, 'name', '')}
+    except Exception:
+        _NEWS_POST_DB_COLUMNS = {f.column for f in NewsPost._meta.concrete_fields}
+    return _NEWS_POST_DB_COLUMNS
+
+
+def _filter_newspost_create_kwargs(kwargs):
+    columns = _newspost_db_columns()
+    filtered = {}
+    for key, value in kwargs.items():
+        try:
+            column = NewsPost._meta.get_field(key).column
+        except Exception:
+            column = key
+        if column in columns:
+            filtered[key] = value
+    return filtered
+
+
+def _safe_news_article_url(value):
+    url = (value or '').strip()
+    if not url:
+        return ''
+    if not url.startswith(('http://', 'https://')):
+        return ''
+    return url[:500]
+
+
+def _newspost_id():
+    news_id = uuid.uuid4().hex[:12]
+    while NewsPost.objects.filter(id=news_id).exists():
+        news_id = uuid.uuid4().hex[:12]
+    return news_id
+
+
+def _create_news_post(**kwargs):
+    kwargs = _filter_newspost_create_kwargs(kwargs)
+    last_exc = None
+    for _ in range(5):
+        try:
+            return NewsPost.objects.create(**kwargs)
+        except Exception as exc:
+            last_exc = exc
+            msg = str(exc)
+            dropped = False
+            for key in list(kwargs.keys()):
+                if key in ('id', 'title', 'content', 'published'):
+                    continue
+                try:
+                    column = NewsPost._meta.get_field(key).column
+                except Exception:
+                    column = key
+                if key in msg or column in msg:
+                    kwargs.pop(key, None)
+                    dropped = True
+            if not dropped and 'author' in kwargs:
+                kwargs.pop('author', None)
+                dropped = True
+            if not dropped:
+                raise
+    raise last_exc
+
+
+def _article_fields_from_payload(article):
+    if not isinstance(article, dict):
+        article = {}
+    title = (article.get('title') or article.get('headline') or 'Sans titre')[:200].strip() or 'Sans titre'
+    content = (article.get('content') or article.get('description') or article.get('summary') or '')[:10000]
+    src = article.get('source')
+    if isinstance(src, dict):
+        source_name = (src.get('name') or src.get('id') or '')[:200]
+    else:
+        source_name = (
+            article.get('source_name')
+            or (src if isinstance(src, str) else '')
+            or article.get('author')
+            or ''
+        )[:200]
+    article_url = _safe_news_article_url(
+        article.get('url') or article.get('article_url') or article.get('link') or ''
+    )
+    image_url = article.get('urlToImage') or article.get('url_to_image') or article.get('image') or ''
+    return title, content, source_name, article_url, image_url
+
+
 def _download_and_save_news_image(post, image_url):
     """Download image from URL and save to NewsPost.image"""
     if not image_url or not str(image_url).startswith('http'):
@@ -15586,27 +15755,16 @@ def news_import_from_api(request):
     article = request.data.get('article') or request.data
     if not article:
         return Response({'error': 'Article data required'}, status=status.HTTP_400_BAD_REQUEST)
-    news_id = uuid.uuid4().hex[:12]
-    while NewsPost.objects.filter(id=news_id).exists():
-        news_id = uuid.uuid4().hex[:12]
-    title = (article.get('title') or article.get('headline') or 'Sans titre')[:200]
-    content = (article.get('content') or article.get('description') or article.get('summary') or '')[:10000]
-    src = article.get('source')
-    if isinstance(src, dict):
-        source_name = (src.get('name') or src.get('id') or '')[:200]
-    else:
-        source_name = (article.get('source_name') or (src if isinstance(src, str) else '') or article.get('author') or '')[:200]
-    article_url = (article.get('url') or article.get('article_url') or article.get('link') or '')[:500]
-    post = NewsPost.objects.create(
-        id=news_id,
+    title, content, source_name, article_url, img_url = _article_fields_from_payload(article)
+    post = _create_news_post(
+        id=_newspost_id(),
         title=title,
         content=content,
         source_name=source_name,
         article_url=article_url,
-        author=request.user if request.user.is_authenticated else None,
+        author=request.user if getattr(request.user, 'is_authenticated', False) else None,
         published=True,
     )
-    img_url = article.get('urlToImage') or article.get('url_to_image') or article.get('image')
     if img_url:
         _download_and_save_news_image(post, img_url)
     serializer = NewsPostSerializer(post, context={'request': request})
@@ -15620,35 +15778,36 @@ def news_bulk_import_from_api(request):
     articles = request.data.get('articles') or []
     success_count = 0
     error_count = 0
+    errors = []
+    author = request.user if getattr(request.user, 'is_authenticated', False) else None
     for article in articles:
         try:
-            news_id = uuid.uuid4().hex[:12]
-            while NewsPost.objects.filter(id=news_id).exists():
-                news_id = uuid.uuid4().hex[:12]
-            title = (article.get('title') or article.get('headline') or 'Sans titre')[:200]
-            content = (article.get('content') or article.get('description') or article.get('summary') or '')[:10000]
-            src = article.get('source')
-            if isinstance(src, dict):
-                source_name = (src.get('name') or src.get('id') or '')[:200]
-            else:
-                source_name = (article.get('source_name') or (src if isinstance(src, str) else '') or article.get('author') or '')[:200]
-            article_url = (article.get('url') or article.get('article_url') or article.get('link') or '')[:500]
-            post = NewsPost.objects.create(
-                id=news_id,
+            title, content, source_name, article_url, img_url = _article_fields_from_payload(article)
+            post = _create_news_post(
+                id=_newspost_id(),
                 title=title,
                 content=content,
                 source_name=source_name,
                 article_url=article_url,
-                author=request.user if request.user.is_authenticated else None,
+                author=author,
                 published=True,
             )
-            img_url = article.get('urlToImage') or article.get('url_to_image') or article.get('image')
             if img_url:
                 _download_and_save_news_image(post, img_url)
             success_count += 1
-        except Exception:
+        except Exception as exc:
             error_count += 1
-    return Response({'success_count': success_count, 'error_count': error_count})
+            logger.exception("news bulk import failed for article")
+            if len(errors) < 5:
+                title = ''
+                if isinstance(article, dict):
+                    title = (article.get('title') or '')[:80]
+                errors.append(f"{title or 'article'}: {exc}")
+    return Response({
+        'success_count': success_count,
+        'error_count': error_count,
+        'errors': errors,
+    })
 
 
 @api_view(['PUT'])

@@ -125,7 +125,14 @@ export function ManageNews() {
         toast.success(`${successCount} actualité(s) importée(s) avec succès`);
       }
       if (errorCount > 0) {
-        toast.error(`${errorCount} erreur(s) lors de l'importation`);
+        const details = Array.isArray((response as any).errors)
+          ? (response as any).errors.filter(Boolean).slice(0, 3).join(' · ')
+          : '';
+        toast.error(
+          details
+            ? `${errorCount} erreur(s) lors de l'importation : ${details}`
+            : `${errorCount} erreur(s) lors de l'importation`
+        );
       }
       
       setIsApiDialogOpen(false);
