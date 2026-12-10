@@ -973,12 +973,12 @@ def get_team_data_for_log(team):
         'id': team.id,
         'name': team.name,
     }
-    
-    # Get team members count
-    team_members_count = team.team_members.count()
-    if team_members_count > 0:
-        team_data['members_count'] = team_members_count
-    
+    try:
+        team_members_count = team.team_members.count()
+        if team_members_count > 0:
+            team_data['members_count'] = team_members_count
+    except Exception:
+        pass
     return team_data
 
 def get_useful_link_data_for_log(useful_link):
@@ -4182,22 +4182,36 @@ def team_create(request):
 @permission_classes([IsAuthenticated])
 def team_delete(request, team_id):
     team = get_object_or_404(Team, id=team_id)
-    
-    # Get old value before deletion for logging
-    old_value = get_team_data_for_log(team)
-    
-    # Delete the team
-    team.delete()
-    
-    # Create log entry
+
+    old_value = {}
+    try:
+        old_value = get_team_data_for_log(team)
+    except Exception:
+        logger.exception("Failed to snapshot team %s before delete", team_id)
+
+    team_table = Team._meta.db_table
+    try:
+        with db_transaction.atomic():
+            _clear_incoming_fks(team_table, team.pk)
+            if Team.objects.filter(pk=team.pk).exists():
+                _raw_delete_row(team_table, Team._meta.pk.column, team.pk)
+    except Exception as exc:
+        logger.exception("Failed to delete team %s", team_id)
+        return Response(
+            {
+                'error': f"Impossible de supprimer cette équipe. ({type(exc).__name__}: {exc})",
+            },
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+
     create_log_entry(
         event_type='deleteTeam',
-        user_id=request.user,
+        user_id=request.user if getattr(request.user, 'is_authenticated', False) else None,
         request=request,
         old_value=old_value,
-        new_value={}  # No new value for deletion
+        new_value={}
     )
-    
+
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 @api_view(['GET', 'PATCH'])
@@ -15332,13 +15346,31 @@ def app_settings(request):
 
 
 # News endpoints
+def _serialize_news_posts(posts, request):
+    """Serialize news posts one-by-one so a single bad row cannot 500 the list."""
+    items = []
+    for post in posts:
+        try:
+            items.append(NewsPostSerializer(post, context={'request': request}).data)
+        except Exception:
+            logger.exception("Skipping news post %s during serialization", getattr(post, 'pk', None))
+    return items
+
+
 @api_view(['GET'])
 @authentication_classes([])
 @permission_classes([AllowAny])
 def news_list(request):
     """List published news posts (public endpoint for platform dashboard)"""
-    posts = NewsPost.objects.filter(published=True).order_by('-created_at')
-    total = posts.count()
+    try:
+        posts = NewsPost.objects.filter(published=True).order_by('-created_at')
+        total = posts.count()
+    except Exception:
+        logger.exception("news_list query failed")
+        return Response({
+            'news': [],
+            'pagination': {'page': 1, 'limit': 0, 'total': 0, 'totalPages': 1, 'hasMore': False},
+        })
 
     page_param = request.GET.get('page')
     limit_param = request.GET.get('limit')
@@ -15358,11 +15390,10 @@ def news_list(request):
             limit = 3
 
         offset = (page - 1) * limit
-        items = posts[offset:offset + limit]
+        items = list(posts[offset:offset + limit])
         total_pages = (total + limit - 1) // limit if limit > 0 else 1
-        serializer = NewsPostSerializer(items, many=True, context={'request': request})
         return Response({
-            'news': serializer.data,
+            'news': _serialize_news_posts(items, request),
             'pagination': {
                 'page': page,
                 'limit': limit,
@@ -15372,9 +15403,8 @@ def news_list(request):
             }
         })
 
-    serializer = NewsPostSerializer(posts, many=True, context={'request': request})
     return Response({
-        'news': serializer.data,
+        'news': _serialize_news_posts(posts, request),
         'pagination': {
             'page': 1,
             'limit': total,
@@ -15389,9 +15419,12 @@ def news_list(request):
 @permission_classes([IsAuthenticated])
 def news_list_all(request):
     """List all news posts (admin - includes unpublished)"""
-    posts = NewsPost.objects.all().order_by('-created_at')
-    serializer = NewsPostSerializer(posts, many=True, context={'request': request})
-    return Response({'news': serializer.data})
+    try:
+        posts = list(NewsPost.objects.all().order_by('-created_at'))
+    except Exception:
+        logger.exception("news_list_all query failed")
+        return Response({'news': []})
+    return Response({'news': _serialize_news_posts(posts, request)})
 
 
 @api_view(['POST'])

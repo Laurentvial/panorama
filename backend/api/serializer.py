@@ -1,6 +1,7 @@
 from django.contrib.auth.models import User as DjangoUser
 from django.conf import settings
 from django.db import IntegrityError, transaction, connection
+from django.db.models import Q
 from rest_framework import serializers
 from .models import Client, ClientSuccessor, ClientConversation, ClientChatMessage, Note, UserDetails, Team, TeamMember, Log, ClientPlatformLog, Asset, ClientAsset, RIB, ClientRIB, Wallet, ClientWallet, UsefulLink, ClientUsefulLink, Transaction, ProductCategory, Product, ProductAssetAllocation, ClientProduct, Position, PositionDeletionRecord, AppSettings, NewsPost, ClientVerificationConfig, ClientDocument, AppNotification
 from .client_product_overrides import merge_serialized_product_with_overrides, normalize_overrides_incoming
@@ -211,6 +212,27 @@ def _get_proxy_url_for_logo(request, logo_url):
     except Exception:
         return logo_url
 
+def _allocate_user_details_id():
+    existing = set(UserDetails.objects.values_list('id', flat=True))
+    max_id = 0
+    for id_val in existing:
+        try:
+            int_id = int(id_val)
+            if int_id > max_id:
+                max_id = int_id
+        except (ValueError, TypeError):
+            continue
+    candidate = max_id + 1
+    while str(candidate) in existing:
+        candidate += 1
+        if len(str(candidate)) > 12:
+            while True:
+                uid = uuid.uuid4().hex[:12]
+                if uid not in existing:
+                    return uid
+    return str(candidate)
+
+
 class UserSerializer(serializers.ModelSerializer):
     first_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
     last_name = serializers.CharField(write_only=True, required=False, allow_blank=True)
@@ -224,127 +246,106 @@ class UserSerializer(serializers.ModelSerializer):
         extra_kwargs = {
             'password': {'write_only': True},
             'email': {'required': False, 'allow_blank': True},
-            'username': {'required': False, 'allow_blank': True}
+            # Disable the default UniqueValidator; uniqueness is checked in validate() after email→username.
+            'username': {'required': False, 'allow_blank': True, 'validators': []},
         }
     
     def validate_username(self, value):
         """Validate username: strip whitespace and check for case-insensitive duplicates."""
-        # Username is optional if email is provided (will be set in validate method)
         if value:
             value = value.strip()
-            # Check for case-insensitive duplicate
             if DjangoUser.objects.filter(username__iexact=value).exists():
-                raise serializers.ValidationError("A user with that username already exists.")
+                raise serializers.ValidationError("Cet identifiant est déjà utilisé.")
         return value
     
     def validate(self, data):
         """Use email as username if username is not provided."""
         email = data.get('email', '').strip() if data.get('email') else ''
         username = data.get('username', '').strip() if data.get('username') else ''
-        
-        # If email is provided and username is not, use email as username
-        if email and not username:
+
+        if email:
+            data['email'] = email
             data['username'] = email
-            # Validate that this email/username doesn't already exist
-            if DjangoUser.objects.filter(username__iexact=email).exists():
-                raise serializers.ValidationError({"email": "A user with this email already exists."})
-        
-        # If both are provided but different, use email as username
-        elif email and username and email != username:
-            data['username'] = email
-            # Validate that this email/username doesn't already exist
-            if DjangoUser.objects.filter(username__iexact=email).exists():
-                raise serializers.ValidationError({"email": "A user with this email already exists."})
-        
-        # Ensure username is set
-        if not data.get('username'):
-            raise serializers.ValidationError({"email": "Email is required when username is not provided."})
+            if DjangoUser.objects.filter(Q(username__iexact=email) | Q(email__iexact=email)).exists():
+                raise serializers.ValidationError({"email": "Cet email est déjà utilisé par un autre utilisateur."})
+        elif username:
+            data['username'] = username
+            if DjangoUser.objects.filter(Q(username__iexact=username) | Q(email__iexact=username)).exists():
+                raise serializers.ValidationError({"username": "Cet identifiant est déjà utilisé."})
+        else:
+            raise serializers.ValidationError({"email": "L'email est requis."})
         
         return data
 
     def create(self, validated_data):
-        # Extract UserDetails fields
         first_name = validated_data.pop('first_name', '')
         last_name = validated_data.pop('last_name', '')
         role = validated_data.pop('role', '0')
         phone = validated_data.pop('phone', '')
-        # Ensure role doesn't exceed 12 characters (database constraint)
         role = str(role)[:12] if role else '0'
-        team_id = validated_data.pop('teamId', None)
+        phone = (phone or '').strip()[:20]
+        team_id = (validated_data.pop('teamId', None) or '').strip()
+        if team_id.lower() in ('none', 'null'):
+            team_id = ''
         
-        # Get and normalize username (already validated and stripped in validate_username)
-        username = validated_data.get('username', '').strip()
+        username = (validated_data.get('username') or '').strip()
+        email = (validated_data.get('email') or username).strip()
+        last_error = None
 
-        try:
-            with transaction.atomic():
-                _sync_auth_user_id_sequence_if_needed()
-                # Create Django User
-                user = DjangoUser.objects.create_user(
-                    username=username,
-                    email=validated_data.get('email', '').strip() if validated_data.get('email') else '',
-                    password=validated_data.get('password'),
-                    first_name=first_name.strip() if first_name else '',
-                    last_name=last_name.strip() if last_name else ''
-                )
+        for attempt in range(3):
+            try:
+                with transaction.atomic():
+                    _sync_auth_user_id_sequence_if_needed()
+                    user = DjangoUser.objects.create_user(
+                        username=username,
+                        email=email,
+                        password=validated_data.get('password'),
+                        first_name=first_name.strip() if first_name else '',
+                        last_name=last_name.strip() if last_name else ''
+                    )
 
-                # Generate a numeric UserDetails ID (str) incrementing from max existing one
-                # Ensure it's always 12 characters or less
-                max_id = 0
-                for id_val in UserDetails.objects.values_list('id', flat=True):
-                    try:
-                        int_id = int(id_val)
-                        if int_id > max_id:
-                            max_id = int_id
-                    except (ValueError, TypeError):
-                        continue
+                    user_details, created = UserDetails.objects.get_or_create(
+                        django_user=user,
+                        defaults={
+                            'id': _allocate_user_details_id(),
+                            'role': role,
+                            'phone': phone,
+                        }
+                    )
+                    if not created:
+                        user_details.role = role
+                        user_details.phone = phone
+                        if not user_details.id:
+                            user_details.id = _allocate_user_details_id()
+                        user_details.save()
 
-                # Generate new ID and ensure it doesn't exceed 12 characters
-                new_id = max_id + 1
-                user_details_id = str(new_id)
-
-                # If the ID exceeds 12 characters, use a truncated UUID instead
-                if len(user_details_id) > 12:
-                    # Generate a unique 12-character ID
-                    while True:
-                        user_details_id = uuid.uuid4().hex[:12]
-                        if not UserDetails.objects.filter(id=user_details_id).exists():
-                            break
-
-                # If UserDetails has already been created by another process/signal, reuse it.
-                user_details, created = UserDetails.objects.get_or_create(
-                    django_user=user,
-                    defaults={
-                        'id': user_details_id,
-                        'role': role,
-                        'phone': phone.strip() if phone else '',
-                    }
-                )
-                if not created:
-                    user_details.role = role
-                    user_details.phone = phone.strip() if phone else ''
-                    user_details.save(update_fields=['role', 'phone', 'updated_at'])
-
-                # Create TeamMember if teamId provided
-                if team_id:
-                    try:
-                        team = Team.objects.get(id=team_id)
-                        # Generate TeamMember ID
-                        team_member_id = uuid.uuid4().hex[:12]
-                        while TeamMember.objects.filter(id=team_member_id).exists():
+                    if team_id:
+                        try:
+                            team = Team.objects.get(id=team_id)
                             team_member_id = uuid.uuid4().hex[:12]
-                        TeamMember.objects.get_or_create(
-                            user=user_details,
-                            team=team,
-                            defaults={'id': team_member_id}
-                        )
-                    except Team.DoesNotExist:
-                        pass
-        except IntegrityError:
-            raise serializers.ValidationError({
-                "email": "A user with this email/username already exists."
-            })
+                            while TeamMember.objects.filter(id=team_member_id).exists():
+                                team_member_id = uuid.uuid4().hex[:12]
+                            TeamMember.objects.get_or_create(
+                                user=user_details,
+                                team=team,
+                                defaults={'id': team_member_id}
+                            )
+                        except Team.DoesNotExist:
+                            pass
+                    return user
+            except IntegrityError as exc:
+                last_error = exc
+                err = str(exc).lower()
+                if 'username' in err or 'email' in err:
+                    raise serializers.ValidationError({
+                        "email": "Cet email est déjà utilisé par un autre utilisateur."
+                    })
+                _sync_auth_user_id_sequence_if_needed()
+                continue
 
-        return user
+        raise serializers.ValidationError({
+            "email": f"Impossible de créer l'utilisateur. ({last_error})"
+        })
 
 class NoteSerializer(serializers.ModelSerializer):
     class Meta:
@@ -1696,26 +1697,38 @@ class AppSettingsSerializer(serializers.ModelSerializer):
         return data
 
 class NewsPostSerializer(serializers.ModelSerializer):
+    author = serializers.IntegerField(source='author_id', read_only=True, allow_null=True)
     authorName = serializers.SerializerMethodField()
+    image = serializers.SerializerMethodField()
     imageUrl = serializers.SerializerMethodField()
-    sourceName = serializers.CharField(source='source_name', required=False, allow_blank=True)
-    articleUrl = serializers.URLField(source='article_url', required=False, allow_blank=True)
+    sourceName = serializers.CharField(source='source_name', required=False, allow_blank=True, default='')
+    articleUrl = serializers.CharField(source='article_url', required=False, allow_blank=True, default='')
     createdAt = serializers.DateTimeField(source='created_at', read_only=True)
     updatedAt = serializers.DateTimeField(source='updated_at', read_only=True)
     
     class Meta:
         model = NewsPost
         fields = ['id', 'title', 'content', 'sourceName', 'articleUrl', 'image', 'imageUrl', 'author', 'authorName', 'published', 'createdAt', 'updatedAt']
-        read_only_fields = ['id', 'createdAt', 'updatedAt', 'imageUrl', 'authorName']
+        read_only_fields = ['id', 'createdAt', 'updatedAt', 'imageUrl', 'authorName', 'image', 'author']
     
     def get_authorName(self, obj):
-        if obj.author:
-            return f"{obj.author.first_name} {obj.author.last_name}".strip() or obj.author.username
+        try:
+            author = obj.author
+        except Exception:
+            return "Admin"
+        if author:
+            return f"{author.first_name} {author.last_name}".strip() or author.username
         return "Admin"
+
+    def get_image(self, obj):
+        return self.get_imageUrl(obj)
     
     def get_imageUrl(self, obj):
         request = self.context.get('request')
-        return _get_media_url_for_field(request, obj.image)
+        try:
+            return _get_media_url_for_field(request, getattr(obj, 'image', None))
+        except Exception:
+            return None
 
 class ClientVerificationConfigSerializer(serializers.ModelSerializer):
     clientId = serializers.CharField(source='client.id', read_only=True)

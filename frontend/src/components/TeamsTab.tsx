@@ -8,6 +8,7 @@ import { CreateTeamDialog } from './CreateTeamDialog';
 import { TeamDetailDialog } from './TeamDetailDialog';
 import { TeamDetail } from '../types';
 import LoadingIndicator from './LoadingIndicator';
+import { toast } from 'sonner';
 
 export function TeamsTab() {
   const { teams, loading, refetch: refetchTeams } = useTeams();
@@ -34,9 +35,10 @@ export function TeamsTab() {
         setIsTeamDetailOpen(false);
         setSelectedTeam(null);
       }
+      toast.success('Équipe supprimée');
       await refetchTeams();
-    } catch (error) {
-      console.error('Error deleting team:', error);
+    } catch (error: any) {
+      toast.error(error?.message || "Impossible de supprimer l'équipe");
     }
   }
 

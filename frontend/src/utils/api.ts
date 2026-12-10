@@ -3,6 +3,31 @@ import { getApiBaseUrl } from "./apiBaseUrl";
 
 const apiUrl = getApiBaseUrl();
 
+function formatApiErrorBody(error: any, fallback: string): string {
+  if (!error) return fallback;
+  if (typeof error === 'string') return error;
+  if (typeof error.detail === 'string' && error.detail.trim()) return error.detail;
+  if (Array.isArray(error.detail)) {
+    const detailText = error.detail
+      .map((item: any) => (typeof item === 'string' ? item : item?.string || item?.detail || ''))
+      .filter(Boolean)
+      .join(', ');
+    if (detailText) return detailText;
+  }
+  if (typeof error.error === 'string' && error.error.trim()) return error.error;
+  const parts: string[] = [];
+  for (const [key, val] of Object.entries(error)) {
+    if (['status', 'response'].includes(key)) continue;
+    if (Array.isArray(val)) {
+      const text = val.map((item) => (typeof item === 'string' ? item : JSON.stringify(item))).join(', ');
+      if (text) parts.push(text);
+    } else if (typeof val === 'string' && val.trim()) {
+      parts.push(val);
+    }
+  }
+  return parts.join(' ') || fallback;
+}
+
 function isClientAuth(token: string | null, userType: string | null): boolean {
   if (!token) return false;
   return userType === 'client' || token.startsWith('client_');
@@ -430,7 +455,7 @@ export async function apiCall(endpoint: string, options: RequestInit = {}) {
     }
     
     const error = await response.json().catch(() => ({ detail: 'API request failed' }));
-    const errorMessage = error.detail || error.error || error.message || 'API request failed';
+    const errorMessage = formatApiErrorBody(error, 'API request failed');
     const errorObj = new Error(errorMessage);
     (errorObj as any).response = error;
     (errorObj as any).status = response.status;

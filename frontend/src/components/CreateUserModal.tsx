@@ -106,10 +106,16 @@ export function CreateUserModal({
       onClose();
     } catch (err: any) {
       console.error("Create user error:", err);
-      const data = err?.response?.data || {};
+      const data = err?.response?.data || err?.response || {};
+      const fieldMessage = Object.values(data)
+        .flat()
+        .filter((value) => typeof value === 'string')
+        .join(', ');
       const message =
+        err?.message ||
         data.detail ||
-        Object.values(data).flat().join(", ") ||
+        data.error ||
+        fieldMessage ||
         "Une erreur est survenue lors de la création";
       setError(message);
       toast.error(message);
