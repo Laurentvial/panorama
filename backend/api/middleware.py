@@ -48,56 +48,55 @@ class CloseDBConnectionsMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        # If CONN_MAX_AGE is non-zero, Django is allowed to persist connections.
-        # In that case, aggressively closing connections here defeats the purpose and adds overhead.
+        # Always drop stale/closed connections before handling the request.
+        # When CONN_MAX_AGE > 0 we keep healthy connections; when it is 0 we
+        # close everything after the response so Scalingo/Render pool slots free up.
         conn_max_age = (
             getattr(settings, "CONN_MAX_AGE", None)
             if getattr(settings, "CONN_MAX_AGE", None) is not None
             else settings.DATABASES.get("default", {}).get("CONN_MAX_AGE", 0)
         )
-        if conn_max_age not in (0, "0", None):
-            return self.get_response(request)
+        persist = conn_max_age not in (0, "0", None)
 
-        # Close old connections before processing the request
-        # This ensures we start with a clean slate and releases any stale connections
-        self._close_all_connections()
-        
+        self._prepare_connections(close_all=not persist)
         try:
-            response = self.get_response(request)
-            return response
+            return self.get_response(request)
         finally:
-            # Always close connections after request processing, even if there's an error
-            # This ensures connections are returned to the pool immediately
-            self._close_all_connections()
-    
-    def _close_all_connections(self):
+            if not persist:
+                self._prepare_connections(close_all=True)
+
+    def _prepare_connections(self, close_all=False):
         """
-        Aggressively close all database connections.
-        This method ensures connections are properly closed and released.
+        Reset DB wrappers safely via Django's public API only.
+
+        Never call DatabaseWrapper._close() directly and never leave a closed
+        psycopg connection object attached — that causes:
+        InterfaceError('connection already closed') on the next request.
         """
         try:
-            # First, use Django's built-in function to close old connections
             close_old_connections()
         except Exception as e:
             logger.warning(f"Error closing old connections: {e}")
-        
-        # Then explicitly close all connections as a safety measure
+
         for conn in connections.all():
             try:
-                # Check if connection exists and is open
-                if hasattr(conn, 'connection') and conn.connection is not None:
-                    # Check if connection is actually open
-                    # Use getattr with default True to handle drivers that don't have 'closed' attribute
-                    is_closed = getattr(conn.connection, 'closed', True)
-                    if not is_closed:
-                        conn.close()
-                # Also ensure the connection wrapper is cleaned up
-                if hasattr(conn, '_close'):
-                    conn._close()
+                if close_all:
+                    conn.close()
+                else:
+                    # Persist mode: still discard unusable / server-closed connections.
+                    close_if_unusable = getattr(conn, "close_if_unusable_or_obsolete", None)
+                    if callable(close_if_unusable):
+                        close_if_unusable()
+                    else:
+                        underlying = getattr(conn, "connection", None)
+                        if underlying is not None and getattr(underlying, "closed", False):
+                            conn.close()
             except Exception as e:
-                # Ignore errors when closing connections (connection might already be closed)
-                logger.debug(f"Error closing connection {conn}: {e}")
-                pass
+                logger.debug(f"Error preparing connection {conn}: {e}")
+                try:
+                    conn.connection = None
+                except Exception:
+                    pass
 
 
 class SQLProfileMiddleware:

@@ -2,8 +2,7 @@ from django.contrib import admin
 from django.urls import path, include
 from django.http import JsonResponse, HttpResponseRedirect
 from django.views.decorators.csrf import csrf_exempt
-from api.views import UserCreateView, SafeTokenRefreshView
-from rest_framework_simplejwt.views import TokenObtainPairView
+from api.views import UserCreateView, SafeTokenObtainPairView, SafeTokenRefreshView
 
 def health_check(request):
     """Health check endpoint for Choreo to verify the service is running."""
@@ -24,7 +23,7 @@ urlpatterns = [
     path('health', health_check, name='health_check_no_slash'),
     path('cors-test/', cors_test, name='cors_test'),
     path('admin/', admin.site.urls),
-    path('api/token/', TokenObtainPairView.as_view(), name='get_token'),
+    path('api/token/', SafeTokenObtainPairView.as_view(), name='get_token'),
     path('api/token/refresh/', SafeTokenRefreshView.as_view(), name='refresh'),
     path("api-auth/", include('rest_framework.urls')),
     path('api/', include('api.urls')),

@@ -218,12 +218,15 @@ if DATABASE_URL:
     )
     # Ensure CONN_MAX_AGE respects DB_CONN_MAX_AGE (do not force 0).
     db_config['CONN_MAX_AGE'] = CONN_MAX_AGE
+    # Recycle wrappers whose underlying socket was closed by Postgres/proxy.
+    db_config['CONN_HEALTH_CHECKS'] = True
     # Add connection options to prevent too many connections
     db_config.setdefault('OPTIONS', {})
     db_options = {
         'connect_timeout': 10,
-        # Ensure connections are properly closed and limit idle time
-        'options': '-c statement_timeout=30000 -c idle_in_transaction_session_timeout=10000',  # 30s statement timeout, 10s idle timeout
+        # Keep statement timeout; avoid aggressive idle-in-transaction kills that
+        # surface as InterfaceError('connection already closed') mid-request.
+        'options': '-c statement_timeout=30000',
     }
     # Explicitly set sslmode in OPTIONS to override URL parsing (Coolify/internal Postgres often needs disable)
     if not ssl_require:
@@ -245,10 +248,11 @@ else:
             "HOST": os.getenv("DB_HOST"),
             "PORT": os.getenv("DB_PORT"),
             "CONN_MAX_AGE": CONN_MAX_AGE,
+            "CONN_HEALTH_CHECKS": True,
             "ATOMIC_REQUESTS": False,  # Disable atomic requests to prevent long-held connections
             "OPTIONS": {
                 'connect_timeout': 10,
-                'options': '-c statement_timeout=30000 -c idle_in_transaction_session_timeout=10000',  # 30s statement timeout, 10s idle timeout
+                'options': '-c statement_timeout=30000',
             },
         }
     }

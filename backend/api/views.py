@@ -4,7 +4,7 @@ from django.contrib.auth import get_user_model
 from django.shortcuts import get_object_or_404
 from django.conf import settings
 from rest_framework import generics, status
-from rest_framework_simplejwt.views import TokenRefreshView
+from rest_framework_simplejwt.views import TokenObtainPairView, TokenRefreshView
 from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 from rest_framework_simplejwt.serializers import TokenRefreshSerializer
 from rest_framework.response import Response
@@ -709,6 +709,38 @@ def transaction_finalize_validation(request, client_id, transaction_id):
             'transaction': _serialize_transaction_for_response(transaction, request),
         }
     )
+
+
+class SafeTokenObtainPairView(TokenObtainPairView):
+    """
+    Login view that recovers once from stale DB connections
+    (InterfaceError: connection already closed) instead of 500ing.
+    """
+
+    def post(self, request, *args, **kwargs):
+        from django.db import close_old_connections, connection as db_connection
+        from django.db.utils import InterfaceError, OperationalError
+
+        try:
+            return super().post(request, *args, **kwargs)
+        except (InterfaceError, OperationalError) as first_error:
+            logger.warning("token obtain hit DB connection error; retrying once: %s", first_error)
+            try:
+                close_old_connections()
+                db_connection.close()
+            except Exception:
+                try:
+                    db_connection.connection = None
+                except Exception:
+                    pass
+            try:
+                return super().post(request, *args, **kwargs)
+            except (InterfaceError, OperationalError):
+                logger.exception("token obtain failed after connection retry")
+                return Response(
+                    {"detail": "Service temporairement indisponible. Réessayez."},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
 
 
 class SafeTokenRefreshView(TokenRefreshView):
