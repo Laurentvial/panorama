@@ -42,13 +42,31 @@ export function Dashboard({ user: userProp }: DashboardProps) {
 
   async function loadData() {
     try {
-      const [statsResponse, teamsResponse] = await Promise.all([
+      const [statsResult, teamsResult] = await Promise.allSettled([
         apiCall('/api/stats/'),
         apiCall('/api/teams/')
       ]);
-      
-      setStats(statsResponse);
-      setTeams(teamsResponse?.teams || teamsResponse || []);
+
+      if (statsResult.status === 'fulfilled') {
+        setStats(statsResult.value);
+      } else {
+        console.error('Error loading dashboard stats:', statsResult.reason);
+        setStats({
+          totalRevenue: 0,
+          pendingRevenue: 0,
+          totalClients: 0,
+          recentTransactions: [],
+          recentMessages: [],
+        });
+      }
+
+      if (teamsResult.status === 'fulfilled') {
+        const teamsResponse = teamsResult.value as any;
+        setTeams(teamsResponse?.teams || teamsResponse || []);
+      } else {
+        console.error('Error loading dashboard teams:', teamsResult.reason);
+        setTeams([]);
+      }
     } catch (error) {
       console.error('Error loading dashboard:', error);
     } finally {

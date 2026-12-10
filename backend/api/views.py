@@ -164,37 +164,41 @@ def _record_migration_if_needed(app, name):
         logger.exception("Could not record migration %s.%s", app, name)
 
 
-def _ensure_model_table(model):
-    """Create a model's table if it is missing (white-label DBs skipping migrations)."""
-    table = model._meta.db_table
+def _table_exists(table_name):
     try:
-        existing = set(connection.introspection.table_names())
+        return table_name in set(connection.introspection.table_names())
     except Exception:
         try:
             connection.rollback()
         except Exception:
             pass
         try:
-            existing = set(connection.introspection.table_names())
+            return table_name in set(connection.introspection.table_names())
         except Exception:
             try:
                 connection.rollback()
             except Exception:
                 pass
             return False
-    if table in existing:
+
+
+def _ensure_model_table(model):
+    """Create a model's table if it is missing (white-label DBs skipping migrations)."""
+    table = model._meta.db_table
+    if _table_exists(table):
         return True
     try:
         with connection.schema_editor() as schema_editor:
             schema_editor.create_model(model)
-        return True
+        if _table_exists(table):
+            return True
     except Exception:
-        logger.exception("Failed to create table %s", table)
+        logger.exception("schema_editor.create_model failed for %s", table)
         try:
             connection.rollback()
         except Exception:
             pass
-        return False
+    return _table_exists(table)
 
 
 def _ensure_wallet_tables():
@@ -203,6 +207,142 @@ def _ensure_wallet_tables():
     if ok_wallet and ok_client_wallet:
         _record_migration_if_needed('api', '0144_wallet_clientwallet')
     return ok_wallet
+
+
+def _ensure_rib_tables():
+    ok_rib = _ensure_model_table(RIB)
+    ok_client_rib = _ensure_model_table(ClientRIB)
+    if ok_rib:
+        _record_migration_if_needed('api', '0029_rib_usefullink_clientrib_clientusefullink')
+    return ok_rib
+
+
+def _ensure_useful_link_tables():
+    ok_link = _ensure_model_table(UsefulLink)
+    ok_client_link = _ensure_model_table(ClientUsefulLink)
+    if ok_link:
+        _record_migration_if_needed('api', '0029_rib_usefullink_clientrib_clientusefullink')
+    return ok_link
+
+
+_NEWS_POST_DB_COLUMNS = None
+
+
+def _ensure_news_table():
+    """Ensure api_newspost exists; use raw SQL if schema_editor fails."""
+    global _NEWS_POST_DB_COLUMNS
+    table = NewsPost._meta.db_table
+    if _table_exists(table):
+        return True
+
+    if _ensure_model_table(NewsPost):
+        _NEWS_POST_DB_COLUMNS = None
+        _record_migration_if_needed('api', '0048_newspost')
+        _record_migration_if_needed('api', '0062_newspost_article_url_newspost_source_name')
+        return True
+
+    # schema_editor can fail on white-label DBs (storage/FK quirks). Create a minimal table.
+    try:
+        with connection.cursor() as cursor:
+            if connection.vendor == 'postgresql':
+                cursor.execute(
+                    f'''
+                    CREATE TABLE IF NOT EXISTS "{table}" (
+                        "id" varchar(12) PRIMARY KEY,
+                        "title" varchar(200) NOT NULL DEFAULT '',
+                        "content" text NOT NULL DEFAULT '',
+                        "source_name" varchar(200) NOT NULL DEFAULT '',
+                        "article_url" varchar(500) NOT NULL DEFAULT '',
+                        "image" varchar(255) NULL,
+                        "author_id" integer NULL REFERENCES "auth_user" ("id") ON DELETE SET NULL,
+                        "published" boolean NOT NULL DEFAULT TRUE,
+                        "created_at" timestamptz NOT NULL DEFAULT NOW(),
+                        "updated_at" timestamptz NOT NULL DEFAULT NOW()
+                    )
+                    '''
+                )
+            else:
+                cursor.execute(
+                    f'''
+                    CREATE TABLE IF NOT EXISTS {table} (
+                        id varchar(12) PRIMARY KEY,
+                        title varchar(200) NOT NULL DEFAULT '',
+                        content text NOT NULL DEFAULT '',
+                        source_name varchar(200) NOT NULL DEFAULT '',
+                        article_url varchar(500) NOT NULL DEFAULT '',
+                        image varchar(255) NULL,
+                        author_id integer NULL,
+                        published boolean NOT NULL DEFAULT 1,
+                        created_at datetime NOT NULL,
+                        updated_at datetime NOT NULL
+                    )
+                    '''
+                )
+        _NEWS_POST_DB_COLUMNS = None
+        _record_migration_if_needed('api', '0048_newspost')
+        _record_migration_if_needed('api', '0062_newspost_article_url_newspost_source_name')
+        return _table_exists(table)
+    except Exception:
+        logger.exception("Raw CREATE TABLE failed for %s", table)
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return _table_exists(table)
+
+
+def _ensure_app_notification_table():
+    table = AppNotification._meta.db_table
+    if _table_exists(table):
+        return True
+    if _ensure_model_table(AppNotification):
+        _record_migration_if_needed('api', '0113_appnotification')
+        return True
+    try:
+        with connection.cursor() as cursor:
+            if connection.vendor == 'postgresql':
+                cursor.execute(
+                    f'''
+                    CREATE TABLE IF NOT EXISTS "{table}" (
+                        "id" varchar(12) PRIMARY KEY,
+                        "recipient_type" varchar(20) NOT NULL DEFAULT 'crm_user',
+                        "notification_type" varchar(50) NOT NULL DEFAULT '',
+                        "read" boolean NOT NULL DEFAULT FALSE,
+                        "title" varchar(200) NOT NULL DEFAULT '',
+                        "message" text NOT NULL DEFAULT '',
+                        "payload" jsonb NOT NULL DEFAULT '{{}}'::jsonb,
+                        "created_at" timestamptz NOT NULL DEFAULT NOW(),
+                        "recipient_client_id" varchar(12) NULL,
+                        "recipient_user_id" integer NULL REFERENCES "auth_user" ("id") ON DELETE CASCADE
+                    )
+                    '''
+                )
+            else:
+                cursor.execute(
+                    f'''
+                    CREATE TABLE IF NOT EXISTS {table} (
+                        id varchar(12) PRIMARY KEY,
+                        recipient_type varchar(20) NOT NULL DEFAULT 'crm_user',
+                        notification_type varchar(50) NOT NULL DEFAULT '',
+                        read boolean NOT NULL DEFAULT 0,
+                        title varchar(200) NOT NULL DEFAULT '',
+                        message text NOT NULL DEFAULT '',
+                        payload text NOT NULL DEFAULT '{{}}',
+                        created_at datetime NOT NULL,
+                        recipient_client_id varchar(12) NULL,
+                        recipient_user_id integer NULL
+                    )
+                    '''
+                )
+        _record_migration_if_needed('api', '0113_appnotification')
+        return _table_exists(table)
+    except Exception:
+        logger.exception("Raw CREATE TABLE failed for %s", table)
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return _table_exists(table)
 
 
 PLATFORM_LOG_ORIGIN_CLIENT_LOGIN = 'client_login'
@@ -4152,6 +4292,7 @@ def notification_list(request):
         page = 1
         limit = 20
     try:
+        _ensure_app_notification_table()
         qs = AppNotification.objects.filter(
             recipient_type=AppNotification.RECIPIENT_CRM_USER,
             recipient_user=request.user,
@@ -4183,8 +4324,12 @@ def notification_list(request):
                 'totalPages': (total + limit - 1) // limit if limit > 0 else 1,
             },
         })
-    except (ProgrammingError, OperationalError):
+    except Exception:
         logger.exception("notification_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         return Response(_empty_notification_list_response(page, limit))
 
 
@@ -4193,6 +4338,7 @@ def notification_list(request):
 def notification_unread_messages_count(request):
     """Count of unread message_from_client notifications for the current CRM user."""
     try:
+        _ensure_app_notification_table()
         count = AppNotification.objects.filter(
             recipient_type=AppNotification.RECIPIENT_CRM_USER,
             recipient_user=request.user,
@@ -4200,8 +4346,12 @@ def notification_unread_messages_count(request):
             read=False,
         ).count()
         return Response({'unreadCount': count})
-    except (ProgrammingError, OperationalError):
+    except Exception:
         logger.exception("notification_unread_messages_count failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         return Response({'unreadCount': 0})
 
 
@@ -7284,13 +7434,27 @@ def assets_supported_indices(request):
 @permission_classes([IsAuthenticated])
 def rib_list(request):
     """Liste tous les RIBs disponibles"""
-    ribs = _safe_queryset_list(RIB.objects.all().order_by('name'))
-    return Response({'ribs': _safe_serialize_many(ribs, RIBSerializer)})
+    try:
+        _ensure_rib_tables()
+        ribs = _safe_queryset_list(RIB.objects.all().order_by('name'))
+        return Response({'ribs': _safe_serialize_many(ribs, RIBSerializer)})
+    except Exception:
+        logger.exception("rib_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response({'ribs': []})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def rib_create(request):
     """Créer un nouveau RIB"""
+    if not _ensure_rib_tables():
+        return Response(
+            {'error': "La table RIBs n'est pas disponible. Relancez les migrations."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     serializer = RIBSerializer(data=request.data)
     if serializer.is_valid():
         # Generate RIB ID
@@ -7985,13 +8149,27 @@ def client_document_replace(request, client_id, document_id):
 @permission_classes([IsAuthenticated])
 def useful_link_list(request):
     """Liste tous les liens utiles disponibles"""
-    useful_links = _safe_queryset_list(UsefulLink.objects.all().order_by('name'))
-    return Response({'usefulLinks': _safe_serialize_many(useful_links, UsefulLinkSerializer, request)})
+    try:
+        _ensure_useful_link_tables()
+        useful_links = _safe_queryset_list(UsefulLink.objects.all().order_by('name'))
+        return Response({'usefulLinks': _safe_serialize_many(useful_links, UsefulLinkSerializer, request)})
+    except Exception:
+        logger.exception("useful_link_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response({'usefulLinks': []})
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def useful_link_create(request):
     """Créer un nouveau lien utile"""
+    if not _ensure_useful_link_tables():
+        return Response(
+            {'error': "La table liens utiles n'est pas disponible. Relancez les migrations."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     serializer = UsefulLinkSerializer(data=request.data, context={'request': request})
     if serializer.is_valid():
         # Generate UsefulLink ID
@@ -8287,93 +8465,142 @@ def client_useful_link_remove(request, client_id, useful_link_id):
 def stats(request):
     """Retourne les statistiques pour le dashboard admin"""
     from django.db.models import Sum, Q
-    
-    client_ids = _get_client_ids_user_has_access_to(request)
-    tx_filter = Q(type='depot') | Q(type='vente')
-    if client_ids is not None:
-        tx_filter &= Q(client_id__in=client_ids)
-    client_filter = {} if client_ids is None else {'id__in': client_ids}
 
-    # Calculate total revenue (sum of all deposits and sales)
-    total_revenue = Transaction.objects.filter(tx_filter).aggregate(total=Sum('amount'))['total'] or 0
+    empty = {
+        'totalRevenue': 0.0,
+        'pendingRevenue': 0.0,
+        'totalClients': 0,
+        'recentTransactions': [],
+        'recentMessages': [],
+    }
 
-    # Calculate pending revenue (transactions with status 'en_attente_paiement' or 'en_cours')
-    pending_revenue = Transaction.objects.filter(
-        tx_filter,
-        Q(status='en_attente_paiement') | Q(status='en_cours')
-    ).aggregate(total=Sum('amount'))['total'] or 0
-
-    # Count total clients
-    total_clients = Client.objects.filter(**client_filter).count()
-    
-    # Get recent transactions (last 10) - filter by client access
-    recent_transactions = (
-        Transaction.objects.annotate(positions_count=Count('positions'))
-        .order_by('-datetime', '-created_at')
-    )
-    if client_ids is not None:
-        recent_transactions = recent_transactions.filter(client_id__in=client_ids)
-    recent_transactions = recent_transactions[:10]
     try:
-        recent_transaction_data = TransactionSerializer(recent_transactions, many=True).data
+        client_ids = _get_client_ids_user_has_access_to(request)
     except Exception:
-        logger.exception("stats: failed to serialize recent transactions")
+        logger.exception("stats: client access lookup failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        client_ids = None
+
+    total_revenue = 0
+    pending_revenue = 0
+    total_clients = 0
+    recent_transaction_data = []
+    recent_messages = []
+
+    try:
+        tx_filter = Q(type='depot') | Q(type='vente')
+        if client_ids is not None:
+            tx_filter &= Q(client_id__in=client_ids)
+        total_revenue = Transaction.objects.filter(tx_filter).aggregate(total=Sum('amount'))['total'] or 0
+        pending_revenue = Transaction.objects.filter(
+            tx_filter,
+            Q(status='en_attente_paiement') | Q(status='en_cours')
+        ).aggregate(total=Sum('amount'))['total'] or 0
+    except Exception:
+        logger.exception("stats: revenue query failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+
+    try:
+        client_filter = {} if client_ids is None else {'id__in': client_ids}
+        total_clients = Client.objects.filter(**client_filter).count()
+    except Exception:
+        logger.exception("stats: client count failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+
+    try:
+        recent_transactions = Transaction.objects.all()
+        try:
+            recent_transactions = recent_transactions.annotate(positions_count=Count('positions'))
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            recent_transactions = Transaction.objects.all()
+        recent_transactions = recent_transactions.order_by('-datetime', '-created_at')
+        if client_ids is not None:
+            recent_transactions = recent_transactions.filter(client_id__in=client_ids)
+        recent_transactions = list(recent_transactions[:10])
+        recent_transaction_data = _safe_serialize_many(recent_transactions, TransactionSerializer, request)
+    except Exception:
+        logger.exception("stats: recent transactions failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         recent_transaction_data = []
 
-    # Get recent received messages for admin dashboard - filter by client access
-    recent_messages_qs = (
-        ClientChatMessage.objects
-        .filter(sender='client')
-        .select_related('conversation', 'client', 'manager_user')
-        .order_by('-created_at')
-    )
-    if client_ids is not None:
-        recent_messages_qs = recent_messages_qs.filter(client_id__in=client_ids)
-    recent_messages_qs = recent_messages_qs[:5]
-    recent_messages = []
-    for message in recent_messages_qs:
-        try:
-            client = message.client
-        except ObjectDoesNotExist:
-            continue
-        client_name = f"{(client.fname or '').strip()} {(client.lname or '').strip()}".strip()
-        if not client_name:
-            client_name = (client.email or '').strip() or (client.id or '').strip()
-        manager_name = ''
-        try:
-            if message.manager_user:
-                manager_name = (message.manager_user.get_full_name() or '').strip() or (message.manager_user.username or '').strip()
-        except ObjectDoesNotExist:
+    try:
+        recent_messages_qs = (
+            ClientChatMessage.objects
+            .filter(sender='client')
+            .select_related('conversation', 'client', 'manager_user')
+            .order_by('-created_at')
+        )
+        if client_ids is not None:
+            recent_messages_qs = recent_messages_qs.filter(client_id__in=client_ids)
+        for message in list(recent_messages_qs[:5]):
+            try:
+                client = message.client
+            except ObjectDoesNotExist:
+                continue
+            client_name = f"{(client.fname or '').strip()} {(client.lname or '').strip()}".strip()
+            if not client_name:
+                client_name = (client.email or '').strip() or (client.id or '').strip()
             manager_name = ''
-        subject = ''
-        try:
-            if message.conversation and message.conversation.subject:
-                subject = message.conversation.subject
-        except ObjectDoesNotExist:
+            try:
+                if message.manager_user:
+                    manager_name = (message.manager_user.get_full_name() or '').strip() or (message.manager_user.username or '').strip()
+            except ObjectDoesNotExist:
+                manager_name = ''
             subject = ''
-        if not subject:
-            subject = f"Message de {client_name}" if client_name else "Nouveau message"
+            try:
+                if message.conversation and message.conversation.subject:
+                    subject = message.conversation.subject
+            except ObjectDoesNotExist:
+                subject = ''
+            if not subject:
+                subject = f"Message de {client_name}" if client_name else "Nouveau message"
+            recent_messages.append({
+                'id': message.id,
+                'subject': subject,
+                'message': getattr(message, 'message', '') or '',
+                'createdAt': message.created_at,
+                'clientId': message.client_id,
+                'clientName': client_name,
+                'managerName': manager_name,
+                'conversationId': message.conversation_id or 'legacy',
+                'read': bool(getattr(message, 'read_by_manager', False)),
+                'read_by_manager': bool(getattr(message, 'read_by_manager', False)),
+            })
+    except Exception:
+        logger.exception("stats: recent messages failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        recent_messages = []
 
-        recent_messages.append({
-            'id': message.id,
-            'subject': subject,
-            'message': message.message,
-            'createdAt': message.created_at,
-            'clientId': message.client_id,
-            'clientName': client_name,
-            'managerName': manager_name,
-            'conversationId': message.conversation_id or 'legacy',
-            'read': bool(message.read_by_manager),
-            'read_by_manager': bool(message.read_by_manager),
+    try:
+        return Response({
+            'totalRevenue': float(total_revenue or 0),
+            'pendingRevenue': float(pending_revenue or 0),
+            'totalClients': int(total_clients or 0),
+            'recentTransactions': recent_transaction_data,
+            'recentMessages': recent_messages,
         })
-    
-    return Response({
-        'totalRevenue': float(total_revenue),
-        'pendingRevenue': float(pending_revenue),
-        'totalClients': total_clients,
-        'recentTransactions': recent_transaction_data,
-        'recentMessages': recent_messages,
-    })
+    except Exception:
+        logger.exception("stats: response build failed")
+        return Response(empty)
 
 # Transaction endpoints
 @api_view(['GET'])
@@ -15559,10 +15786,15 @@ def _serialize_news_posts(posts, request):
 def news_list(request):
     """List published news posts (public endpoint for platform dashboard)"""
     try:
+        _ensure_news_table()
         posts = NewsPost.objects.filter(published=True).order_by('-created_at')
         total = posts.count()
     except Exception:
         logger.exception("news_list query failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         return Response({
             'news': [],
             'pagination': {'page': 1, 'limit': 0, 'total': 0, 'totalPages': 1, 'hasMore': False},
@@ -15616,9 +15848,14 @@ def news_list(request):
 def news_list_all(request):
     """List all news posts (admin - includes unpublished)"""
     try:
+        _ensure_news_table()
         posts = list(NewsPost.objects.all().order_by('-created_at'))
     except Exception:
         logger.exception("news_list_all query failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
         return Response({'news': []})
     return Response({'news': _serialize_news_posts(posts, request)})
 
@@ -15628,9 +15865,12 @@ def news_list_all(request):
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def news_create(request):
     """Create a new news post"""
-    news_id = uuid.uuid4().hex[:12]
-    while NewsPost.objects.filter(id=news_id).exists():
-        news_id = uuid.uuid4().hex[:12]
+    if not _ensure_news_table():
+        return Response(
+            {'error': "La table actualités n'est pas disponible. Relancez les migrations."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    news_id = _newspost_id()
 
     data = request.data
     if hasattr(data, 'get'):
@@ -15746,20 +15986,17 @@ def news_fetch_from_api(request):
         )
 
 
-_NEWS_POST_DB_COLUMNS = None
-
-
 def _newspost_db_columns():
     """Column names actually present on api_newspost (white-label DBs may lag migrations)."""
     global _NEWS_POST_DB_COLUMNS
     if _NEWS_POST_DB_COLUMNS is not None:
         return _NEWS_POST_DB_COLUMNS
-    try:
-        with connection.cursor() as cursor:
-            desc = connection.introspection.get_table_description(cursor, NewsPost._meta.db_table)
-        _NEWS_POST_DB_COLUMNS = {getattr(col, 'name', '') for col in desc if getattr(col, 'name', '')}
-    except Exception:
-        _NEWS_POST_DB_COLUMNS = {f.column for f in NewsPost._meta.concrete_fields}
+    columns = _db_table_columns(NewsPost._meta.db_table)
+    if columns:
+        _NEWS_POST_DB_COLUMNS = columns
+        return _NEWS_POST_DB_COLUMNS
+    # Table missing or unreadable: fall back to model fields after ensure attempt.
+    _NEWS_POST_DB_COLUMNS = {f.column for f in NewsPost._meta.concrete_fields}
     return _NEWS_POST_DB_COLUMNS
 
 
@@ -15786,21 +16023,40 @@ def _safe_news_article_url(value):
 
 
 def _newspost_id():
-    news_id = uuid.uuid4().hex[:12]
-    while NewsPost.objects.filter(id=news_id).exists():
-        news_id = uuid.uuid4().hex[:12]
-    return news_id
+    # Avoid SELECT ... EXISTS against a possibly missing table; collision risk is negligible.
+    return uuid.uuid4().hex[:12]
 
 
 def _create_news_post(**kwargs):
+    if not _ensure_news_table():
+        raise RuntimeError(
+            "La table api_newspost est absente et n'a pas pu être créée automatiquement. "
+            "Exécutez les migrations sur cette base."
+        )
+    # Re-read columns after ensure (table may have just been created).
+    global _NEWS_POST_DB_COLUMNS
+    _NEWS_POST_DB_COLUMNS = None
     kwargs = _filter_newspost_create_kwargs(kwargs)
+    if 'id' not in kwargs:
+        kwargs['id'] = _newspost_id()
     last_exc = None
     for _ in range(5):
         try:
             return NewsPost.objects.create(**kwargs)
         except Exception as exc:
             last_exc = exc
+            try:
+                connection.rollback()
+            except Exception:
+                pass
             msg = str(exc)
+            if 'api_newspost' in msg and 'does not exist' in msg:
+                if _ensure_news_table():
+                    continue
+                raise RuntimeError(
+                    "La table api_newspost est absente et n'a pas pu être créée automatiquement. "
+                    "Exécutez les migrations sur cette base."
+                ) from exc
             dropped = False
             for key in list(kwargs.keys()):
                 if key in ('id', 'title', 'content', 'published'):
@@ -15875,6 +16131,11 @@ def _download_and_save_news_image(post, image_url):
 @permission_classes([IsAuthenticated])
 def news_import_from_api(request):
     """Import a single article from external API into NewsPost"""
+    if not _ensure_news_table():
+        return Response(
+            {'error': "La table actualités n'est pas disponible. Relancez les migrations."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     article = request.data.get('article') or request.data
     if not article:
         return Response({'error': 'Article data required'}, status=status.HTTP_400_BAD_REQUEST)
@@ -15899,6 +16160,17 @@ def news_import_from_api(request):
 def news_bulk_import_from_api(request):
     """Bulk import articles from external API into NewsPost"""
     articles = request.data.get('articles') or []
+    if not articles:
+        return Response({'success_count': 0, 'error_count': 0, 'errors': []})
+    if not _ensure_news_table():
+        return Response({
+            'success_count': 0,
+            'error_count': len(articles),
+            'errors': [
+                "La table api_newspost est absente et n'a pas pu être créée. "
+                "Exécutez les migrations Django sur api.bourso-access.com."
+            ],
+        }, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
     success_count = 0
     error_count = 0
     errors = []
@@ -15925,7 +16197,17 @@ def news_bulk_import_from_api(request):
                 title = ''
                 if isinstance(article, dict):
                     title = (article.get('title') or '')[:80]
-                errors.append(f"{title or 'article'}: {exc}")
+                # Keep toast readable: strip verbose SQL noise.
+                msg = str(exc)
+                if 'does not exist' in msg and 'api_newspost' in msg:
+                    msg = "table api_newspost absente"
+                errors.append(f"{title or 'article'}: {msg}")
+            # If the table is missing, stop hammering the DB 20 times.
+            if 'api_newspost' in str(exc) and 'does not exist' in str(exc):
+                if not _ensure_news_table():
+                    remaining = len(articles) - success_count - error_count
+                    error_count += max(0, remaining)
+                    break
     return Response({
         'success_count': success_count,
         'error_count': error_count,
