@@ -713,14 +713,19 @@ def transaction_finalize_validation(request, client_id, transaction_id):
 
 class SafeTokenRefreshView(TokenRefreshView):
     """
-    Token refresh view that returns 401 instead of 500 when the user
-    referenced by the refresh token no longer exists (e.g. deleted user).
+    Token refresh view that returns 401 instead of 500 when refresh fails
+    (deleted user, bad token, transient DB/schema issues).
     """
 
     def post(self, request, *args, **kwargs):
         try:
             return super().post(request, *args, **kwargs)
-        except ObjectDoesNotExist:
+        except Exception:
+            logger.exception("token refresh failed")
+            try:
+                connection.rollback()
+            except Exception:
+                pass
             return Response(
                 {"detail": "Token is invalid or expired."},
                 status=status.HTTP_401_UNAUTHORIZED,
@@ -4591,25 +4596,31 @@ def team_detail(request, team_id):
 @permission_classes([IsAuthenticated])
 def user_list(request):
     # Admin: return all users. Teamleader: return only users in their team(s).
-    users = UserDetails.objects.all()
     try:
-        requester_details = UserDetails.objects.get(django_user=request.user)
-        role = (requester_details.role or '').lower().strip()
-        if role == 'teamleader':
-            team_memberships = requester_details.team_memberships.all()
-            team_ids = [tm.team_id for tm in team_memberships if tm.team_id]
-            if team_ids:
-                # Only users who are in at least one of the teamleader's teams
-                users = UserDetails.objects.filter(
-                    team_memberships__team_id__in=team_ids
-                ).distinct()
-            else:
-                # Teamleader with no team: only themselves
-                users = UserDetails.objects.filter(django_user=request.user)
-    except UserDetails.DoesNotExist:
-        pass  # No UserDetails (e.g. superuser), return all
-    serializer = UserDetailsSerializer(users, many=True, context={'request': request})
-    return Response({'users': serializer.data})
+        users = UserDetails.objects.all()
+        try:
+            requester_details = UserDetails.objects.get(django_user=request.user)
+            role = (requester_details.role or '').lower().strip()
+            if role == 'teamleader':
+                team_memberships = requester_details.team_memberships.all()
+                team_ids = [tm.team_id for tm in team_memberships if tm.team_id]
+                if team_ids:
+                    users = UserDetails.objects.filter(
+                        team_memberships__team_id__in=team_ids
+                    ).distinct()
+                else:
+                    users = UserDetails.objects.filter(django_user=request.user)
+        except UserDetails.DoesNotExist:
+            pass  # No UserDetails (e.g. superuser), return all
+        instances = _safe_queryset_list(users)
+        return Response({'users': _safe_serialize_many(instances, UserDetailsSerializer, request)})
+    except Exception:
+        logger.exception("user_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response({'users': []})
 
 
 
@@ -8607,13 +8618,28 @@ def stats(request):
 @permission_classes([IsAuthenticated])
 def all_transactions(request):
     """Liste toutes les transactions de tous les clients"""
-    transactions = Transaction.objects.annotate(positions_count=Count('positions'))
-    client_ids = _get_client_ids_user_has_access_to(request)
-    if client_ids is not None:
-        transactions = transactions.filter(client_id__in=client_ids)
-    transactions = transactions.order_by('-datetime', '-created_at')
-    serializer = TransactionSerializer(transactions, many=True)
-    return Response({'transactions': serializer.data})
+    try:
+        client_ids = _get_client_ids_user_has_access_to(request)
+        try:
+            transactions = Transaction.objects.annotate(positions_count=Count('positions'))
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            transactions = Transaction.objects.all()
+        if client_ids is not None:
+            transactions = transactions.filter(client_id__in=client_ids)
+        transactions = transactions.order_by('-datetime', '-created_at')
+        instances = _safe_queryset_list(transactions)
+        return Response({'transactions': _safe_serialize_many(instances, TransactionSerializer, request)})
+    except Exception:
+        logger.exception("all_transactions failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response({'transactions': []})
 
 
 # Positions endpoints
@@ -8621,105 +8647,125 @@ def all_transactions(request):
 @permission_classes([IsAuthenticated])
 def positions_list(request):
     """Liste toutes les positions (admin)"""
-    status_param = request.GET.get('status')
-    qs = Position.objects.select_related('client', 'product', 'transaction', 'asset').all()
-    client_ids = _get_client_ids_user_has_access_to(request)
-    if client_ids is not None:
-        qs = qs.filter(client_id__in=client_ids)
+    empty = {
+        'positions': [],
+        'products': [],
+        'clients': [],
+        'counts': {'pending': 0, 'open': 0, 'closed': 0},
+        'pagination': {'page': 1, 'limit': 50, 'total': 0, 'total_pages': 1},
+    }
+    try:
+        status_param = request.GET.get('status')
+        qs = Position.objects.select_related('client', 'product', 'transaction', 'asset').all()
+        client_ids = _get_client_ids_user_has_access_to(request)
+        if client_ids is not None:
+            qs = qs.filter(client_id__in=client_ids)
 
-    if status_param:
-        # Allow comma-separated list: ?status=pending,done
-        statuses = [s.strip() for s in str(status_param).split(',') if s.strip()]
-        if statuses:
-            qs = qs.filter(status__in=statuses)
-            # For pending positions only, sort ascending (sooner to later)
-            # For other statuses, sort descending (most recent first)
-            if 'pending' in statuses and len(statuses) == 1:
-                # Only pending: sort ascending by opened_at or period_date (sooner first)
-                qs = qs.order_by('opened_at', 'period_date', 'created_at')
+        if status_param:
+            statuses = [s.strip() for s in str(status_param).split(',') if s.strip()]
+            if statuses:
+                qs = qs.filter(status__in=statuses)
+                if 'pending' in statuses and len(statuses) == 1:
+                    qs = qs.order_by('opened_at', 'period_date', 'created_at')
+                else:
+                    qs = qs.order_by('-opened_at', '-period_date', '-created_at')
             else:
-                # Mixed or other statuses: sort descending
                 qs = qs.order_by('-opened_at', '-period_date', '-created_at')
         else:
-            # status_param provided but resulted in empty statuses list
-            # Apply default descending order
             qs = qs.order_by('-opened_at', '-period_date', '-created_at')
-    else:
-        # No status filter: default descending order
-        qs = qs.order_by('-opened_at', '-period_date', '-created_at')
 
-    # Filter by product if requested
-    product_id_param = request.GET.get('product_id')
-    if product_id_param:
-        qs = qs.filter(product_id=product_id_param)
+        product_id_param = request.GET.get('product_id')
+        if product_id_param:
+            qs = qs.filter(product_id=product_id_param)
 
-    # Clients list for filter dropdown (unique clients in status+product filtered queryset, before client filter)
-    client_ids_in_qs = qs.exclude(client_id__isnull=True).values_list('client_id', flat=True).distinct()
-    clients_data = []
-    for c in Client.objects.filter(id__in=client_ids_in_qs).values('id', 'fname', 'lname', 'email'):
-        name = f"{(c.get('fname') or '').strip()} {(c.get('lname') or '').strip()}".strip() or (c.get('email') or '') or c.get('id')
-        clients_data.append({'id': c.get('id'), 'name': name})
-    clients_data.sort(key=lambda x: x['name'].lower())
+        clients_data = []
+        try:
+            client_ids_in_qs = qs.exclude(client_id__isnull=True).values_list('client_id', flat=True).distinct()
+            for c in Client.objects.filter(id__in=client_ids_in_qs).values('id', 'fname', 'lname', 'email'):
+                name = f"{(c.get('fname') or '').strip()} {(c.get('lname') or '').strip()}".strip() or (c.get('email') or '') or c.get('id')
+                clients_data.append({'id': c.get('id'), 'name': name})
+            clients_data.sort(key=lambda x: x['name'].lower())
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            clients_data = []
 
-    # Filter by client if requested
-    client_id_param = request.GET.get('client_id')
-    if client_id_param:
-        qs = qs.filter(client_id=client_id_param)
+        client_id_param = request.GET.get('client_id')
+        if client_id_param:
+            qs = qs.filter(client_id=client_id_param)
 
-    # Products list for filter dropdown (unique products in filtered queryset)
-    product_ids = qs.exclude(product_id__isnull=True).values_list('product_id', flat=True).distinct()
-    products_data = list(Product.objects.filter(id__in=product_ids).values('id', 'name').order_by('name'))
+        products_data = []
+        try:
+            product_ids = qs.exclude(product_id__isnull=True).values_list('product_id', flat=True).distinct()
+            products_data = list(Product.objects.filter(id__in=product_ids).values('id', 'name').order_by('name'))
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
 
-    # Counts per status for tab labels (same filters as list, but without status filter).
-    from django.db.models import Count
-    counts_base = Position.objects.all()
-    if client_ids is not None:
-        counts_base = counts_base.filter(client_id__in=client_ids)
-    if product_id_param:
-        counts_base = counts_base.filter(product_id=product_id_param)
-    if client_id_param:
-        counts_base = counts_base.filter(client_id=client_id_param)
-    status_counts = dict(counts_base.values('status').annotate(c=Count('id')).values_list('status', 'c'))
-    counts_data = {
-        'pending': status_counts.get('pending', 0),
-        'open': status_counts.get('open', 0),
-        'closed': status_counts.get('done', 0) + status_counts.get('cancelled', 0),
-    }
+        counts_data = {'pending': 0, 'open': 0, 'closed': 0}
+        try:
+            from django.db.models import Count
+            counts_base = Position.objects.all()
+            if client_ids is not None:
+                counts_base = counts_base.filter(client_id__in=client_ids)
+            if product_id_param:
+                counts_base = counts_base.filter(product_id=product_id_param)
+            if client_id_param:
+                counts_base = counts_base.filter(client_id=client_id_param)
+            status_counts = dict(counts_base.values('status').annotate(c=Count('id')).values_list('status', 'c'))
+            counts_data = {
+                'pending': status_counts.get('pending', 0),
+                'open': status_counts.get('open', 0),
+                'closed': status_counts.get('done', 0) + status_counts.get('cancelled', 0),
+            }
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
 
-    # Pagination support
-    page = request.GET.get('page', '1')
-    limit = request.GET.get('limit', '50')
-
-    try:
-        page = int(page)
-        limit = int(limit)
-        if page < 1:
+        page = request.GET.get('page', '1')
+        limit = request.GET.get('limit', '50')
+        try:
+            page = int(page)
+            limit = int(limit)
+            if page < 1:
+                page = 1
+            if limit < 1:
+                limit = 50
+            if limit > 500:
+                limit = 500
+        except (ValueError, TypeError):
             page = 1
-        if limit < 1:
             limit = 50
-        if limit > 500:  # Max limit to prevent abuse
-            limit = 500
-    except (ValueError, TypeError):
-        page = 1
-        limit = 50
 
-    total_count = qs.count()
-    offset = (page - 1) * limit
-    paginated_qs = qs[offset:offset + limit]
-
-    serializer = PositionSerializer(paginated_qs, many=True)
-    return Response({
-        'positions': serializer.data,
-        'products': products_data,
-        'clients': clients_data,
-        'counts': counts_data,
-        'pagination': {
-            'page': page,
-            'limit': limit,
-            'total': total_count,
-            'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
-        }
-    })
+        instances = _safe_queryset_list(qs)
+        total_count = len(instances)
+        offset = (page - 1) * limit
+        page_instances = instances[offset:offset + limit]
+        return Response({
+            'positions': _safe_serialize_many(page_instances, PositionSerializer, request),
+            'products': products_data,
+            'clients': clients_data,
+            'counts': counts_data,
+            'pagination': {
+                'page': page,
+                'limit': limit,
+                'total': total_count,
+                'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
+            }
+        })
+    except Exception:
+        logger.exception("positions_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response(empty)
 
 
 @api_view(['POST'])
@@ -15120,99 +15166,135 @@ def _message_preview_text(message):
 @permission_classes([IsAuthenticated])
 def messaging_inbox(request):
     """Paginated CRM inbox: all client conversations accessible to the current user."""
+    empty = {
+        'requests': [],
+        'pagination': {'page': 1, 'limit': 10, 'total': 0, 'totalPages': 1, 'hasMore': False},
+    }
     try:
-        page = int(request.GET.get('page', 1))
-        limit = int(request.GET.get('limit', 10))
-    except (TypeError, ValueError):
-        page, limit = 1, 10
-    page = max(1, page)
-    limit = max(1, min(limit, 100))
+        try:
+            page = int(request.GET.get('page', 1))
+            limit = int(request.GET.get('limit', 10))
+        except (TypeError, ValueError):
+            page, limit = 1, 10
+        page = max(1, page)
+        limit = max(1, min(limit, 100))
 
-    client_ids = _get_client_ids_user_has_access_to(request)
+        client_ids = _get_client_ids_user_has_access_to(request)
 
-    conv_qs = ClientConversation.objects.select_related('client').annotate(
-        last_msg_at=Max('messages__created_at'),
-    )
-    if client_ids is not None:
-        conv_qs = conv_qs.filter(client_id__in=client_ids)
+        inbox_items = []
+        try:
+            conv_qs = ClientConversation.objects.select_related('client').annotate(
+                last_msg_at=Max('messages__created_at'),
+            )
+            if client_ids is not None:
+                conv_qs = conv_qs.filter(client_id__in=client_ids)
+            for conv in conv_qs:
+                try:
+                    last_at = conv.last_msg_at or conv.updated_at
+                    client_name = f"{conv.client.fname or ''} {conv.client.lname or ''}".strip() or conv.client.email or conv.client.id
+                    inbox_items.append({
+                        'clientId': conv.client_id,
+                        'conversationId': conv.id,
+                        'clientName': client_name,
+                        'subject': conv.subject or 'Conversation',
+                        'lastMessageAt': last_at,
+                        'lastMessagePreview': '',
+                        '_sort_key': last_at.timestamp() if last_at else 0,
+                        '_type': 'conv',
+                        '_conv_id': conv.id,
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            logger.exception("messaging_inbox conversations query failed")
+            try:
+                connection.rollback()
+            except Exception:
+                pass
 
-    inbox_items = []
-    for conv in conv_qs:
-        last_at = conv.last_msg_at or conv.updated_at
-        client_name = f"{conv.client.fname or ''} {conv.client.lname or ''}".strip() or conv.client.email or conv.client.id
-        inbox_items.append({
-            'clientId': conv.client_id,
-            'conversationId': conv.id,
-            'clientName': client_name,
-            'subject': conv.subject or 'Conversation',
-            'lastMessageAt': last_at,
-            'lastMessagePreview': '',
-            '_sort_key': last_at.timestamp() if last_at else 0,
-            '_type': 'conv',
-            '_conv_id': conv.id,
-        })
+        try:
+            legacy_qs = ClientChatMessage.objects.filter(conversation__isnull=True).select_related('client')
+            if client_ids is not None:
+                legacy_qs = legacy_qs.filter(client_id__in=client_ids)
+            legacy_latest = {}
+            for msg in legacy_qs.order_by('-created_at'):
+                if msg.client_id not in legacy_latest:
+                    legacy_latest[msg.client_id] = msg
+            for client_id, last_msg in legacy_latest.items():
+                try:
+                    client = last_msg.client
+                    client_name = f"{client.fname or ''} {client.lname or ''}".strip() or client.email or client.id
+                    inbox_items.append({
+                        'clientId': client_id,
+                        'conversationId': 'legacy',
+                        'clientName': client_name,
+                        'subject': 'Conversation précédente',
+                        'lastMessageAt': last_msg.created_at,
+                        'lastMessagePreview': _message_preview_text(last_msg),
+                        '_sort_key': last_msg.created_at.timestamp() if last_msg.created_at else 0,
+                        '_type': 'legacy',
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            logger.exception("messaging_inbox legacy query failed")
+            try:
+                connection.rollback()
+            except Exception:
+                pass
 
-    legacy_qs = ClientChatMessage.objects.filter(conversation__isnull=True).select_related('client')
-    if client_ids is not None:
-        legacy_qs = legacy_qs.filter(client_id__in=client_ids)
-    legacy_latest = {}
-    for msg in legacy_qs.order_by('-created_at'):
-        if msg.client_id not in legacy_latest:
-            legacy_latest[msg.client_id] = msg
+        inbox_items.sort(key=lambda item: item['_sort_key'], reverse=True)
+        total = len(inbox_items)
+        offset = (page - 1) * limit
+        page_items = inbox_items[offset:offset + limit]
 
-    for client_id, last_msg in legacy_latest.items():
-        client = last_msg.client
-        client_name = f"{client.fname or ''} {client.lname or ''}".strip() or client.email or client.id
-        inbox_items.append({
-            'clientId': client_id,
-            'conversationId': 'legacy',
-            'clientName': client_name,
-            'subject': 'Conversation précédente',
-            'lastMessageAt': last_msg.created_at,
-            'lastMessagePreview': _message_preview_text(last_msg),
-            '_sort_key': last_msg.created_at.timestamp() if last_msg.created_at else 0,
-            '_type': 'legacy',
-        })
+        conv_ids = [item['_conv_id'] for item in page_items if item.get('_type') == 'conv']
+        if conv_ids:
+            try:
+                preview_by_conv = {}
+                msgs = ClientChatMessage.objects.filter(conversation_id__in=conv_ids).order_by('conversation_id', '-created_at')
+                for msg in msgs:
+                    if msg.conversation_id not in preview_by_conv:
+                        preview_by_conv[msg.conversation_id] = _message_preview_text(msg)
+                for item in page_items:
+                    if item.get('_type') == 'conv':
+                        item['lastMessagePreview'] = preview_by_conv.get(item['_conv_id'], '')
+            except Exception:
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
 
-    inbox_items.sort(key=lambda item: item['_sort_key'], reverse=True)
-    total = len(inbox_items)
-    offset = (page - 1) * limit
-    page_items = inbox_items[offset:offset + limit]
-
-    conv_ids = [item['_conv_id'] for item in page_items if item.get('_type') == 'conv']
-    if conv_ids:
-        preview_by_conv = {}
-        msgs = ClientChatMessage.objects.filter(conversation_id__in=conv_ids).order_by('conversation_id', '-created_at')
-        for msg in msgs:
-            if msg.conversation_id not in preview_by_conv:
-                preview_by_conv[msg.conversation_id] = _message_preview_text(msg)
+        requests_data = []
         for item in page_items:
-            if item.get('_type') == 'conv':
-                item['lastMessagePreview'] = preview_by_conv.get(item['_conv_id'], '')
+            requests_data.append({
+                'id': f"{item['clientId']}:{item['conversationId']}",
+                'clientId': item['clientId'],
+                'conversationId': item['conversationId'],
+                'clientName': item['clientName'],
+                'subject': item['subject'],
+                'lastMessageAt': item['lastMessageAt'],
+                'lastMessagePreview': item['lastMessagePreview'],
+            })
 
-    requests_data = []
-    for item in page_items:
-        requests_data.append({
-            'id': f"{item['clientId']}:{item['conversationId']}",
-            'clientId': item['clientId'],
-            'conversationId': item['conversationId'],
-            'clientName': item['clientName'],
-            'subject': item['subject'],
-            'lastMessageAt': item['lastMessageAt'],
-            'lastMessagePreview': item['lastMessagePreview'],
+        total_pages = (total + limit - 1) // limit if limit > 0 else 1
+        return Response({
+            'requests': requests_data,
+            'pagination': {
+                'page': page,
+                'limit': limit,
+                'total': total,
+                'totalPages': total_pages,
+                'hasMore': page < total_pages,
+            },
         })
-
-    total_pages = (total + limit - 1) // limit if limit > 0 else 1
-    return Response({
-        'requests': requests_data,
-        'pagination': {
-            'page': page,
-            'limit': limit,
-            'total': total,
-            'totalPages': total_pages,
-            'hasMore': page < total_pages,
-        },
-    })
+    except Exception:
+        logger.exception("messaging_inbox failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response(empty)
 
 
 @api_view(['POST'])
@@ -15850,14 +15932,14 @@ def news_list_all(request):
     try:
         _ensure_news_table()
         posts = list(NewsPost.objects.all().order_by('-created_at'))
+        return Response({'news': _serialize_news_posts(posts, request)})
     except Exception:
-        logger.exception("news_list_all query failed")
+        logger.exception("news_list_all failed")
         try:
             connection.rollback()
         except Exception:
             pass
         return Response({'news': []})
-    return Response({'news': _serialize_news_posts(posts, request)})
 
 
 @api_view(['POST'])

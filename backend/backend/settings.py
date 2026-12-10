@@ -73,6 +73,8 @@ REST_FRAMEWORK = {
     'DEFAULT_PERMISSION_CLASSES': [
         'rest_framework.permissions.IsAuthenticated',
     ],
+    # Soften missing-table/column errors on drifted white-label databases.
+    'EXCEPTION_HANDLER': 'api.exception_handler.soft_db_exception_handler',
 }
 
 # Disable CSRF for API endpoints (using JWT instead)
