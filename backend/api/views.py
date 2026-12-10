@@ -4272,47 +4272,88 @@ def _django_user_for_details(user_details):
         return None
 
 
-def _detach_user_profile_photo(user_details):
-    """
-    Clear the profile photo in DB so cascade delete does not call storage.
-    S3/Cloudinary leftovers (missing objects, 403 on HeadObject, full URLs) otherwise
-    abort django_user.delete() with a 500.
-    """
-    photo_name = ''
-    try:
-        photo_name = (user_details.profile_photo.name or '') if user_details.profile_photo else ''
-    except Exception:
-        photo_name = ''
-    UserDetails.objects.filter(pk=user_details.pk).update(profile_photo='')
-    # Keep the in-memory instance in sync so instance.delete() does not hit storage.
-    user_details.profile_photo = ''
-    return photo_name
+def _incoming_fk_columns(target_table):
+    """Return (table, column, nullable) for every FK that references target_table."""
+    introspection = connection.introspection
+    found = []
+    with connection.cursor() as cursor:
+        try:
+            tables = introspection.table_names(cursor)
+        except Exception:
+            return found
+        for table in tables:
+            if table == target_table:
+                continue
+            try:
+                relations = introspection.get_relations(cursor, table) or {}
+            except Exception:
+                continue
+            for column, rel in relations.items():
+                if not rel or len(rel) < 2:
+                    continue
+                referenced_table = rel[1]
+                if referenced_table != target_table:
+                    continue
+                nullable = True
+                try:
+                    for field in introspection.get_table_description(cursor, table):
+                        if field.name == column:
+                            nullable = bool(getattr(field, 'null_ok', True))
+                            break
+                except Exception:
+                    nullable = True
+                found.append((table, column, nullable))
+    return found
 
 
-def _delete_legacy_event_rows_for_user(user_pk):
-    """Remove rows from api_event if that table survived the Event model deletion."""
-    try:
-        table_names = set(connection.introspection.table_names())
-        if 'api_event' not in table_names:
+def _clear_incoming_fks(target_table, pk_value):
+    """
+    SET NULL or DELETE every row that still references pk_value in target_table.
+    Uses savepoints so one blocked table cannot abort the whole transaction.
+    """
+    quote = connection.ops.quote_name
+    remaining = list(_incoming_fk_columns(target_table))
+    last_errors = []
+    for _ in range(6):
+        still = []
+        last_errors = []
+        for table, column, nullable in remaining:
+            sql = (
+                f"UPDATE {quote(table)} SET {quote(column)} = NULL WHERE {quote(column)} = %s"
+                if nullable
+                else f"DELETE FROM {quote(table)} WHERE {quote(column)} = %s"
+            )
+            try:
+                with db_transaction.atomic():
+                    with connection.cursor() as cursor:
+                        cursor.execute(sql, [pk_value])
+            except Exception as exc:
+                last_errors.append(f"{table}.{column}: {exc}")
+                logger.warning(
+                    "Could not clear FK %s.%s -> %s: %s",
+                    table,
+                    column,
+                    target_table,
+                    exc,
+                )
+                still.append((table, column, nullable))
+        remaining = still
+        if not remaining:
             return
-        with connection.cursor() as cursor:
-            cursor.execute('DELETE FROM api_event WHERE "userId_id" = %s', [user_pk])
-    except Exception:
-        logger.warning("Could not clean legacy api_event rows for user %s", user_pk, exc_info=True)
+    if remaining:
+        raise IntegrityError(
+            "Unable to clear remaining FKs to %s (%s)"
+            % (target_table, "; ".join(last_errors) or remaining)
+        )
 
 
-def _unlink_user_relations(django_user, user_details):
-    """Delete or null related rows before removing the auth user."""
-    TeamMember.objects.filter(user_id=user_details.pk).delete()
-    Note.objects.filter(userId=django_user).delete()
-    AppNotification.objects.filter(recipient_user=django_user).delete()
-    Log.objects.filter(user_id=django_user).update(user_id=None)
-    ClientConversation.objects.filter(manager_user=django_user).update(manager_user=None)
-    ClientChatMessage.objects.filter(manager_user=django_user).update(manager_user=None)
-    ClientDocument.objects.filter(uploaded_by=django_user).update(uploaded_by=None)
-    NewsPost.objects.filter(author=django_user).update(author=None)
-    PositionDeletionRecord.objects.filter(actor_user=django_user).update(actor_user=None)
-    _delete_legacy_event_rows_for_user(django_user.pk)
+def _raw_delete_row(table, pk_column, pk_value):
+    quote = connection.ops.quote_name
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"DELETE FROM {quote(table)} WHERE {quote(pk_column)} = %s",
+            [pk_value],
+        )
 
 
 @api_view(['DELETE'])
@@ -4334,39 +4375,26 @@ def user_delete(request, user_id):
     except Exception:
         logger.exception("Failed to snapshot user %s before delete", user_id)
 
-    photo_name = ''
+    user_details_table = UserDetails._meta.db_table
+    auth_user_table = DjangoUser._meta.db_table
     try:
         with db_transaction.atomic():
-            photo_name = _detach_user_profile_photo(user_details)
+            # Child rows of UserDetails (team memberships, …) must go first.
+            _clear_incoming_fks(user_details_table, user_details.pk)
             if django_user:
-                _unlink_user_relations(django_user, user_details)
-                django_user.delete()
-            else:
-                TeamMember.objects.filter(user_id=user_details.pk).delete()
-                user_details.delete()
-    except IntegrityError:
-        logger.exception("Integrity error deleting user %s", user_id)
-        return Response(
-            {'error': "Impossible de supprimer cet utilisateur car des données y sont encore liées."},
-            status=status.HTTP_409_CONFLICT,
-        )
-    except Exception:
+                _clear_incoming_fks(auth_user_table, django_user.pk)
+            if UserDetails.objects.filter(pk=user_details.pk).exists():
+                _raw_delete_row(user_details_table, UserDetails._meta.pk.column, user_details.pk)
+            if django_user and DjangoUser.objects.filter(pk=django_user.pk).exists():
+                _raw_delete_row(auth_user_table, DjangoUser._meta.pk.column, django_user.pk)
+    except Exception as exc:
         logger.exception("Failed to delete user %s", user_id)
         return Response(
-            {'error': "Impossible de supprimer cet utilisateur."},
+            {
+                'error': f"Impossible de supprimer cet utilisateur. ({type(exc).__name__}: {exc})",
+            },
             status=status.HTTP_500_INTERNAL_SERVER_ERROR,
         )
-
-    if photo_name:
-        try:
-            UserDetails._meta.get_field('profile_photo').storage.delete(photo_name)
-        except Exception:
-            logger.warning(
-                "Could not delete profile photo %s for user %s",
-                photo_name,
-                user_id,
-                exc_info=True,
-            )
 
     create_log_entry(
         event_type='deleteUser',
@@ -8074,7 +8102,11 @@ def stats(request):
     if client_ids is not None:
         recent_transactions = recent_transactions.filter(client_id__in=client_ids)
     recent_transactions = recent_transactions[:10]
-    transaction_serializer = TransactionSerializer(recent_transactions, many=True)
+    try:
+        recent_transaction_data = TransactionSerializer(recent_transactions, many=True).data
+    except Exception:
+        logger.exception("stats: failed to serialize recent transactions")
+        recent_transaction_data = []
 
     # Get recent received messages for admin dashboard - filter by client access
     recent_messages_qs = (
@@ -8088,15 +8120,25 @@ def stats(request):
     recent_messages_qs = recent_messages_qs[:5]
     recent_messages = []
     for message in recent_messages_qs:
-        client_name = f"{(message.client.fname or '').strip()} {(message.client.lname or '').strip()}".strip()
+        try:
+            client = message.client
+        except ObjectDoesNotExist:
+            continue
+        client_name = f"{(client.fname or '').strip()} {(client.lname or '').strip()}".strip()
         if not client_name:
-            client_name = (message.client.email or '').strip() or (message.client.id or '').strip()
+            client_name = (client.email or '').strip() or (client.id or '').strip()
         manager_name = ''
-        if message.manager_user:
-            manager_name = (message.manager_user.get_full_name() or '').strip() or (message.manager_user.username or '').strip()
+        try:
+            if message.manager_user:
+                manager_name = (message.manager_user.get_full_name() or '').strip() or (message.manager_user.username or '').strip()
+        except ObjectDoesNotExist:
+            manager_name = ''
         subject = ''
-        if message.conversation and message.conversation.subject:
-            subject = message.conversation.subject
+        try:
+            if message.conversation and message.conversation.subject:
+                subject = message.conversation.subject
+        except ObjectDoesNotExist:
+            subject = ''
         if not subject:
             subject = f"Message de {client_name}" if client_name else "Nouveau message"
 
@@ -8117,7 +8159,7 @@ def stats(request):
         'totalRevenue': float(total_revenue),
         'pendingRevenue': float(pending_revenue),
         'totalClients': total_clients,
-        'recentTransactions': transaction_serializer.data,
+        'recentTransactions': recent_transaction_data,
         'recentMessages': recent_messages,
     })
 

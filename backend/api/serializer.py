@@ -769,17 +769,27 @@ class UserDetailsSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = ['id']
 
+    def _django_user(self, obj):
+        try:
+            return obj.django_user
+        except Exception:
+            return None
+
     def get_firstName(self, obj):
-        return obj.django_user.first_name if obj.django_user else ''
+        user = self._django_user(obj)
+        return user.first_name if user else ''
 
     def get_lastName(self, obj):
-        return obj.django_user.last_name if obj.django_user else ''
+        user = self._django_user(obj)
+        return user.last_name if user else ''
 
     def get_username(self, obj):
-        return obj.django_user.username if obj.django_user else ''
+        user = self._django_user(obj)
+        return user.username if user else ''
 
     def get_email(self, obj):
-        return obj.django_user.email if obj.django_user else ''
+        user = self._django_user(obj)
+        return user.email if user else ''
 
     def get_phone(self, obj):
         return obj.phone if obj.phone else ''
@@ -789,14 +799,17 @@ class UserDetailsSerializer(serializers.ModelSerializer):
         return ''
 
     def get_teamId(self, obj):
-        # Get team from TeamMember relationship
         team_member = obj.team_memberships.first()
-        return team_member.team.id if team_member else None
+        return team_member.team_id if team_member else None
 
     def get_teamName(self, obj):
-        # Get team name from TeamMember relationship
         team_member = obj.team_memberships.first()
-        return team_member.team.name if team_member else None
+        if not team_member or not team_member.team_id:
+            return None
+        try:
+            return team_member.team.name
+        except Exception:
+            return None
 
     def get_profilePhoto(self, obj):
         request = self.context.get('request')
@@ -805,10 +818,15 @@ class UserDetailsSerializer(serializers.ModelSerializer):
     def to_representation(self, instance):
         ret = super().to_representation(instance)
         ret['isLeader'] = instance.role == 'teamleader'
-        # Get teamId and teamName from TeamMember relationship
         team_member = instance.team_memberships.first()
-        ret['teamId'] = team_member.team.id if team_member else None
-        ret['teamName'] = team_member.team.name if team_member else None
+        ret['teamId'] = team_member.team_id if team_member else None
+        if team_member and team_member.team_id:
+            try:
+                ret['teamName'] = team_member.team.name
+            except Exception:
+                ret['teamName'] = None
+        else:
+            ret['teamName'] = None
         ret['status'] = instance.status if instance.status else 'offline'
         ret['availabilitySchedule'] = instance.availability_schedule if instance.availability_schedule else {}
         return ret
