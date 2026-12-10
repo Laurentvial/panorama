@@ -122,7 +122,7 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
 
     // Keep browser titles generic to avoid exposing the platform name publicly.
     const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
-    let genericTitle = 'Plateforme';
+    let genericTitle = 'Espace client';
     if (pathname.startsWith('/admin/login')) {
       genericTitle = 'Administration';
     } else if (
