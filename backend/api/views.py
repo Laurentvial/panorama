@@ -719,11 +719,24 @@ class SafeTokenObtainPairView(TokenObtainPairView):
 
     def post(self, request, *args, **kwargs):
         from django.db import close_old_connections, connection as db_connection
-        from django.db.utils import InterfaceError, OperationalError
+        from django.db.utils import DatabaseError, InterfaceError, OperationalError
+
+        def _is_stale_connection_error(exc):
+            if isinstance(exc, (InterfaceError, OperationalError)):
+                return True
+            if isinstance(exc, DatabaseError) and "connection already closed" in str(exc).lower():
+                return True
+            # psycopg may surface before Django wraps it
+            return exc.__class__.__name__ in {"InterfaceError", "OperationalError"} and (
+                "connection already closed" in str(exc).lower()
+                or "server closed the connection" in str(exc).lower()
+            )
 
         try:
             return super().post(request, *args, **kwargs)
-        except (InterfaceError, OperationalError) as first_error:
+        except Exception as first_error:
+            if not _is_stale_connection_error(first_error):
+                raise
             logger.warning("token obtain hit DB connection error; retrying once: %s", first_error)
             try:
                 close_old_connections()
@@ -735,7 +748,9 @@ class SafeTokenObtainPairView(TokenObtainPairView):
                     pass
             try:
                 return super().post(request, *args, **kwargs)
-            except (InterfaceError, OperationalError):
+            except Exception as second_error:
+                if not _is_stale_connection_error(second_error):
+                    raise
                 logger.exception("token obtain failed after connection retry")
                 return Response(
                     {"detail": "Service temporairement indisponible. Réessayez."},

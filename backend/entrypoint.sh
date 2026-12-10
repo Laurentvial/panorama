@@ -10,13 +10,4 @@ set -e
 
 PORT=${PORT:-8000}
 echo "Starting gunicorn on port $PORT"
-exec gunicorn backend.wsgi:application \
-    --bind "0.0.0.0:${PORT}" \
-    --workers 2 \
-    --threads 2 \
-    --timeout 120 \
-    --keep-alive 5 \
-    --access-logfile - \
-    --error-logfile - \
-    --log-level info \
-    --preload
+exec gunicorn backend.wsgi:application --config gunicorn.conf.py

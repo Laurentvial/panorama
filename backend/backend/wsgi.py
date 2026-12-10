@@ -9,6 +9,15 @@ os.environ.setdefault('DJANGO_SETTINGS_MODULE', 'backend.settings')
 try:
     from django.core.wsgi import get_wsgi_application
     application = get_wsgi_application()
+    # If gunicorn --preload is still enabled in a host start command, drop any
+    # DB sockets opened during app import before workers are forked.
+    try:
+        from django.db import connections
+
+        for conn in connections.all():
+            conn.close()
+    except Exception:
+        pass
 except Exception as e:
     # Log the error to stderr so it appears in Railway logs
     print("ERROR: Failed to initialize Django WSGI application", file=sys.stderr)

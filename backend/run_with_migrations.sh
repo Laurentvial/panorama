@@ -45,13 +45,4 @@ echo "Starting gunicorn on port $PORT..."
 
 # Start gunicorn regardless of migration status
 # Use exec to replace shell process with gunicorn
-exec gunicorn backend.wsgi:application \
-    --bind "0.0.0.0:${PORT}" \
-    --workers 2 \
-    --threads 2 \
-    --timeout 120 \
-    --keep-alive 5 \
-    --access-logfile - \
-    --error-logfile - \
-    --log-level info \
-    --preload
+exec gunicorn backend.wsgi:application --config gunicorn.conf.py
