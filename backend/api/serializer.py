@@ -14,8 +14,10 @@ COMPLETED_TRANSACTION_STATUSES = ('valide', 'cloture')
 
 def _sync_auth_user_id_sequence_if_needed():
     """
-    Keep PostgreSQL auth_user auto-increment sequence aligned with current max(id).
-    This prevents duplicate PK errors after manual imports/restores.
+    Ensure auth_user.id has a working sequence/default and it is past MAX(id).
+
+    On some restored/white-label databases the serial sequence is missing or
+    detached, so INSERT sends id=NULL and PostgreSQL raises a not-null error.
     """
     if connection.vendor != 'postgresql':
         return
@@ -23,16 +25,67 @@ def _sync_auth_user_id_sequence_if_needed():
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT setval(
-                    pg_get_serial_sequence('auth_user', 'id'),
-                    COALESCE((SELECT MAX(id) FROM auth_user), 1),
-                    true
-                )
+                DO $$
+                DECLARE
+                    seq_name text;
+                    max_id bigint;
+                BEGIN
+                    SELECT pg_get_serial_sequence('auth_user', 'id') INTO seq_name;
+                    IF seq_name IS NULL THEN
+                        IF NOT EXISTS (
+                            SELECT 1 FROM pg_class
+                            WHERE relkind = 'S' AND relname = 'auth_user_id_seq'
+                        ) THEN
+                            CREATE SEQUENCE auth_user_id_seq;
+                        END IF;
+                        seq_name := 'auth_user_id_seq';
+                        EXECUTE 'ALTER TABLE auth_user ALTER COLUMN id SET DEFAULT nextval(''auth_user_id_seq'')';
+                        BEGIN
+                            EXECUTE 'ALTER SEQUENCE auth_user_id_seq OWNED BY auth_user.id';
+                        EXCEPTION WHEN OTHERS THEN
+                            NULL;
+                        END;
+                    END IF;
+                    SELECT COALESCE(MAX(id), 0) INTO max_id FROM auth_user;
+                    PERFORM setval(seq_name::regclass, GREATEST(max_id, 1), true);
+                END $$;
                 """
             )
     except Exception:
-        # Don't fail user creation if sequence sync fails; normal create flow will still run.
         pass
+
+
+def _next_auth_user_id():
+    """Allocate the next auth_user.id without relying on a (possibly missing) sequence."""
+    table = DjangoUser._meta.db_table
+    pk_column = DjangoUser._meta.pk.column
+    quote = connection.ops.quote_name
+    with connection.cursor() as cursor:
+        cursor.execute(
+            f"SELECT COALESCE(MAX({quote(pk_column)}), 0) FROM {quote(table)}"
+        )
+        next_id = int(cursor.fetchone()[0] or 0) + 1
+    while DjangoUser.objects.filter(pk=next_id).exists():
+        next_id += 1
+    return next_id
+
+
+def _create_auth_user(*, username, email, password, first_name, last_name):
+    """Create a Django user even when auth_user_id_seq is missing or detached."""
+    _sync_auth_user_id_sequence_if_needed()
+    user = DjangoUser(
+        username=username,
+        email=email or '',
+        first_name=first_name or '',
+        last_name=last_name or '',
+        is_staff=False,
+        is_superuser=False,
+        is_active=True,
+    )
+    user.pk = _next_auth_user_id()
+    user.set_password(password)
+    user.save()
+    return user
 
 
 def _get_media_base_url(request):
@@ -295,13 +348,12 @@ class UserSerializer(serializers.ModelSerializer):
         for attempt in range(3):
             try:
                 with transaction.atomic():
-                    _sync_auth_user_id_sequence_if_needed()
-                    user = DjangoUser.objects.create_user(
+                    user = _create_auth_user(
                         username=username,
                         email=email,
                         password=validated_data.get('password'),
                         first_name=first_name.strip() if first_name else '',
-                        last_name=last_name.strip() if last_name else ''
+                        last_name=last_name.strip() if last_name else '',
                     )
 
                     user_details, created = UserDetails.objects.get_or_create(
