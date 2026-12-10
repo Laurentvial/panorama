@@ -422,6 +422,13 @@ class ClientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Client
         fields = '__all__'
+        extra_kwargs = {
+            'profile_photo': {'use_url': False},
+            'identity_document': {'use_url': False},
+            'identity_document_verso': {'use_url': False},
+            'proof_of_address': {'use_url': False},
+            'selfie_photo': {'use_url': False},
+        }
     
     def get_firstName(self, obj):
         return obj.fname
@@ -433,8 +440,7 @@ class ClientSerializer(serializers.ModelSerializer):
         return f"{obj.fname} {obj.lname}".strip()
     
     def get_teamId(self, obj):
-        # Retourner l'ID de l'équipe si elle existe
-        return obj.team.id if obj.team else None
+        return getattr(obj, 'team_id', None)
     
     def get_capital(self, obj):
         # Calculate invested capital from completed transactions
@@ -486,56 +492,64 @@ class ClientSerializer(serializers.ModelSerializer):
         return ''
     
     def to_representation(self, instance):
-        ret = super().to_representation(instance)
+        try:
+            ret = super().to_representation(instance)
+        except Exception:
+            ret = {
+                'id': getattr(instance, 'id', None),
+                'fname': getattr(instance, 'fname', '') or '',
+                'lname': getattr(instance, 'lname', '') or '',
+                'email': getattr(instance, 'email', '') or '',
+            }
         # S'assurer que tous les champs sont présents et convertir en camelCase
         ret['firstName'] = instance.fname
         ret['lastName'] = instance.lname
         ret['fullName'] = f"{instance.fname} {instance.lname}".strip()
         ret['createdAt'] = instance.created_at
-        # Calculate capital from transactions (invested capital)
-        # Use prefetched completed_transactions if available (from ClientView optimization)
-        if hasattr(instance, 'completed_transactions'):
-            transactions = instance.completed_transactions
-        else:
-            from .models import Transaction
-            transactions = Transaction.objects.filter(
-                client=instance,
-                status__in=COMPLETED_TRANSACTION_STATUSES
-            )
-        
-        # Prefetch stores a list; QuerySet has order_by. Handle both.
-        ordered_txns = transactions.order_by('datetime') if hasattr(transactions, 'order_by') else sorted(transactions, key=lambda t: t.datetime)
-        calculated_invested_capital = 0
-        effective_currency = None
-        for txn in ordered_txns:
-            amount = float(txn.amount) if txn.amount else 0
-            txn_ccy = (getattr(txn, 'amount_currency', None) or 'EUR').strip().upper()
-            if txn.type == 'conversion':
-                calculated_invested_capital = amount
-                effective_currency = txn_ccy
-                continue
-            if effective_currency is None:
-                effective_currency = txn_ccy
-            if txn_ccy != effective_currency:
-                continue
-            if txn.type == 'depot':
-                calculated_invested_capital += amount
-            elif txn.type == 'retrait':
-                calculated_invested_capital -= amount
-            elif txn.type == 'bonus':
-                calculated_invested_capital += amount
-            elif txn.type == 'interets':
-                calculated_invested_capital += amount
-        
-        # Use calculated value if transactions exist, otherwise fallback to stored value
-        if transactions:
-            ret['capital'] = calculated_invested_capital
-        else:
-            ret['capital'] = float(instance.invested_capital) if instance.invested_capital else 0
-        ret['accountCurrency'] = (instance.account_currency or 'EUR').strip().upper()
-        ret['source'] = instance.source or ''
-        ret['teamId'] = instance.team.id if instance.team else None
-        ret['teamName'] = instance.team.name if instance.team else ''
+        try:
+            if hasattr(instance, 'completed_transactions'):
+                transactions = instance.completed_transactions
+            else:
+                from .models import Transaction
+                transactions = Transaction.objects.filter(
+                    client=instance,
+                    status__in=COMPLETED_TRANSACTION_STATUSES
+                )
+            ordered_txns = transactions.order_by('datetime') if hasattr(transactions, 'order_by') else sorted(transactions, key=lambda t: t.datetime)
+            calculated_invested_capital = 0
+            effective_currency = None
+            for txn in ordered_txns:
+                amount = float(txn.amount) if txn.amount else 0
+                txn_ccy = (getattr(txn, 'amount_currency', None) or 'EUR').strip().upper()
+                if txn.type == 'conversion':
+                    calculated_invested_capital = amount
+                    effective_currency = txn_ccy
+                    continue
+                if effective_currency is None:
+                    effective_currency = txn_ccy
+                if txn_ccy != effective_currency:
+                    continue
+                if txn.type == 'depot':
+                    calculated_invested_capital += amount
+                elif txn.type == 'retrait':
+                    calculated_invested_capital -= amount
+                elif txn.type == 'bonus':
+                    calculated_invested_capital += amount
+                elif txn.type == 'interets':
+                    calculated_invested_capital += amount
+            if transactions:
+                ret['capital'] = calculated_invested_capital
+            else:
+                ret['capital'] = float(instance.invested_capital) if instance.invested_capital else 0
+        except Exception:
+            ret['capital'] = float(getattr(instance, 'invested_capital', 0) or 0)
+        ret['accountCurrency'] = (getattr(instance, 'account_currency', None) or 'EUR').strip().upper()
+        ret['source'] = getattr(instance, 'source', None) or ''
+        ret['teamId'] = getattr(instance, 'team_id', None)
+        try:
+            ret['teamName'] = instance.team.name if instance.team else ''
+        except Exception:
+            ret['teamName'] = ''
         
         # Get manager user details if managed_by is set
         # managed_by should always contain the user ID
@@ -684,8 +698,11 @@ class ClientSerializer(serializers.ModelSerializer):
 
         pending_count = getattr(instance, 'pending_positions_count', None)
         if pending_count is None:
-            from .models import Position
-            pending_count = Position.objects.filter(client=instance, status='pending').count()
+            try:
+                from .models import Position
+                pending_count = Position.objects.filter(client=instance, status='pending').count()
+            except Exception:
+                pending_count = 0
         ret['pendingPositionsCount'] = int(pending_count or 0)
 
         return ret

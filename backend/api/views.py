@@ -154,6 +154,57 @@ def _safe_serialize_many(instances, serializer_class, request=None, extra_contex
     return items
 
 
+def _record_migration_if_needed(app, name):
+    try:
+        from django.db.migrations.recorder import MigrationRecorder
+        recorder = MigrationRecorder(connection)
+        if (app, name) not in recorder.applied_migrations():
+            recorder.record_applied(app, name)
+    except Exception:
+        logger.exception("Could not record migration %s.%s", app, name)
+
+
+def _ensure_model_table(model):
+    """Create a model's table if it is missing (white-label DBs skipping migrations)."""
+    table = model._meta.db_table
+    try:
+        existing = set(connection.introspection.table_names())
+    except Exception:
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        try:
+            existing = set(connection.introspection.table_names())
+        except Exception:
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            return False
+    if table in existing:
+        return True
+    try:
+        with connection.schema_editor() as schema_editor:
+            schema_editor.create_model(model)
+        return True
+    except Exception:
+        logger.exception("Failed to create table %s", table)
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return False
+
+
+def _ensure_wallet_tables():
+    ok_wallet = _ensure_model_table(Wallet)
+    ok_client_wallet = _ensure_model_table(ClientWallet)
+    if ok_wallet and ok_client_wallet:
+        _record_migration_if_needed('api', '0144_wallet_clientwallet')
+    return ok_wallet
+
+
 PLATFORM_LOG_ORIGIN_CLIENT_LOGIN = 'client_login'
 PLATFORM_LOG_ORIGIN_OTP_LOGIN = 'otp_login'
 PLATFORM_LOG_ORIGIN_CRM_IMPERSONATION = 'crm_impersonation'
@@ -1144,14 +1195,21 @@ def _normalize_platform_log_origin(origin):
 
 def _client_platform_log_has_origin_column():
     """Return whether the DB table has the origin column (backward-compatible with old schemas)."""
-    table_name = ClientPlatformLog._meta.db_table
-    try:
-        with connection.cursor() as cursor:
-            columns = connection.introspection.get_table_description(cursor, table_name)
-        return any(col.name == 'origin' for col in columns)
-    except Exception:
-        # If introspection fails, assume current schema to avoid masking other issues.
-        return True
+    columns = _db_table_columns(ClientPlatformLog._meta.db_table)
+    if not columns:
+        return False
+    return 'origin' in columns
+
+
+def _platform_log_value_fields():
+    wanted = [
+        'id', 'action_type', 'action_details', 'ip_address', 'user_agent',
+        'device', 'os', 'created_at', 'client_id', 'origin',
+    ]
+    columns = _db_table_columns(ClientPlatformLog._meta.db_table)
+    if not columns:
+        return ['id', 'action_type', 'action_details', 'ip_address', 'user_agent', 'created_at', 'client_id']
+    return [name for name in wanted if name in columns]
 
 
 def _serialize_platform_log_rows(rows, include_client_display_name=False):
@@ -1403,12 +1461,20 @@ def _get_online_client_ids(request):
     Returns list of client IDs that have recent platform activity (login, page_view, click)
     within ONLINE_ACTIVITY_MINUTES. Respects user access (gestionnaire/teamleader).
     """
-    cutoff = timezone.now() - timedelta(minutes=ONLINE_ACTIVITY_MINUTES)
-    qs = ClientPlatformLog.objects.filter(
-        created_at__gte=cutoff,
-        action_type__in=ONLINE_ACTION_TYPES,
-    ).values_list('client_id', flat=True).distinct()
-    online_ids = list(qs)
+    try:
+        cutoff = timezone.now() - timedelta(minutes=ONLINE_ACTIVITY_MINUTES)
+        qs = ClientPlatformLog.objects.filter(
+            created_at__gte=cutoff,
+            action_type__in=ONLINE_ACTION_TYPES,
+        ).values_list('client_id', flat=True).distinct()
+        online_ids = list(qs)
+    except Exception:
+        logger.exception("online client ids query failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return []
     allowed_ids = _get_client_ids_user_has_access_to(request)
     if allowed_ids is not None:
         online_ids = [cid for cid in online_ids if cid in allowed_ids]
@@ -1480,19 +1546,39 @@ class ClientView(generics.ListAPIView):
         return qs
     
     def list(self, request, *args, **kwargs):
+        instances = []
         try:
-            response = super().list(request, *args, **kwargs)
+            qs = self.filter_queryset(self.get_queryset())
+            instances = _safe_queryset_list(qs)
+        except Exception:
+            logger.exception("ClientView.get_queryset failed, retrying simple query")
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            try:
+                qs = Client.objects.all()
+                client_ids = _get_client_ids_user_has_access_to(request)
+                if client_ids is not None:
+                    qs = qs.filter(id__in=client_ids)
+                instances = _safe_queryset_list(qs)
+            except Exception:
+                logger.exception("ClientView simple query failed")
+                try:
+                    connection.rollback()
+                except Exception:
+                    pass
+                instances = []
+        clients = _safe_serialize_many(instances, ClientSerializer, request)
+        try:
             online_client_ids = _get_online_client_ids(request)
-            return Response({
-                'clients': response.data,
-                'onlineClientIds': online_client_ids,
-            })
-        except Exception as exc:
-            logger.exception(
-                "ClientView.list failed: %s. Check DATABASE_URL, DB_SSL_REQUIRE, migrations, S3/MinIO.",
-                exc,
-            )
-            raise
+        except Exception:
+            logger.exception("ClientView online ids failed")
+            online_client_ids = []
+        return Response({
+            'clients': clients,
+            'onlineClientIds': online_client_ids,
+        })
 
 
 @api_view(['GET'])
@@ -2594,24 +2680,37 @@ def platform_logs_list(request):
         page = 1
         limit = 50
 
-    total_count = qs.count()
-    offset = (page - 1) * limit
-    log_fields = ['id', 'action_type', 'action_details', 'ip_address', 'user_agent', 'device', 'os', 'created_at', 'client_id']
-    if _client_platform_log_has_origin_column():
-        log_fields.append('origin')
-    paginated_rows = list(qs.values(*log_fields)[offset:offset + limit])
-    serialized_logs = _serialize_platform_log_rows(paginated_rows, include_client_display_name=True)
-    viewer_ip = get_client_ip(request)
-    return Response({
-        'platformLogs': serialized_logs,
-        'viewerIp': viewer_ip if viewer_ip and viewer_ip != 'Unknown' else None,
-        'pagination': {
-            'page': page,
-            'limit': limit,
-            'total': total_count,
-            'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
-        }
-    })
+    empty = {
+        'platformLogs': [],
+        'viewerIp': None,
+        'pagination': {'page': page, 'limit': limit, 'total': 0, 'total_pages': 1},
+    }
+    try:
+        total_count = qs.count()
+        offset = (page - 1) * limit
+        log_fields = _platform_log_value_fields()
+        if not log_fields:
+            return Response(empty)
+        paginated_rows = list(qs.values(*log_fields)[offset:offset + limit])
+        serialized_logs = _serialize_platform_log_rows(paginated_rows, include_client_display_name=True)
+        viewer_ip = get_client_ip(request)
+        return Response({
+            'platformLogs': serialized_logs,
+            'viewerIp': viewer_ip if viewer_ip and viewer_ip != 'Unknown' else None,
+            'pagination': {
+                'page': page,
+                'limit': limit,
+                'total': total_count,
+                'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
+            }
+        })
+    except Exception:
+        logger.exception("platform_logs_list query failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response(empty)
 
 
 @api_view(['GET', 'POST'])
@@ -2670,24 +2769,34 @@ def client_platform_logs(request, client_id):
             page = 1
             limit = 50
         
-        total_count = logs.count()
-        offset = (page - 1) * limit
-        log_fields = ['id', 'action_type', 'action_details', 'ip_address', 'user_agent', 'device', 'os', 'created_at', 'client_id']
-        if _client_platform_log_has_origin_column():
-            log_fields.append('origin')
-        paginated_rows = list(logs.values(*log_fields)[offset:offset + limit])
-        serialized_logs = _serialize_platform_log_rows(paginated_rows, include_client_display_name=False)
-        viewer_ip = get_client_ip(request)
-        return Response({
-            'platformLogs': serialized_logs,
-            'viewerIp': viewer_ip if viewer_ip and viewer_ip != 'Unknown' else None,
-            'pagination': {
-                'page': page,
-                'limit': limit,
-                'total': total_count,
-                'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
-            }
-        })
+        try:
+            total_count = logs.count()
+            offset = (page - 1) * limit
+            log_fields = _platform_log_value_fields()
+            paginated_rows = list(logs.values(*log_fields)[offset:offset + limit]) if log_fields else []
+            serialized_logs = _serialize_platform_log_rows(paginated_rows, include_client_display_name=False)
+            viewer_ip = get_client_ip(request)
+            return Response({
+                'platformLogs': serialized_logs,
+                'viewerIp': viewer_ip if viewer_ip and viewer_ip != 'Unknown' else None,
+                'pagination': {
+                    'page': page,
+                    'limit': limit,
+                    'total': total_count,
+                    'total_pages': (total_count + limit - 1) // limit if limit > 0 else 1
+                }
+            })
+        except Exception:
+            logger.exception("client_platform_logs GET failed")
+            try:
+                connection.rollback()
+            except Exception:
+                pass
+            return Response({
+                'platformLogs': [],
+                'viewerIp': None,
+                'pagination': {'page': page, 'limit': limit, 'total': 0, 'total_pages': 1},
+            })
     
     elif request.method == 'POST':
         # POST: Create a platform log (client can create their own logs)
@@ -7216,14 +7325,28 @@ def rib_delete(request, rib_id):
 @permission_classes([IsAuthenticated])
 def wallet_list(request):
     """Liste tous les wallets crypto disponibles"""
-    wallets = _safe_queryset_list(Wallet.objects.all().order_by('name'))
-    return Response({'wallets': _safe_serialize_many(wallets, WalletSerializer)})
+    try:
+        _ensure_wallet_tables()
+        wallets = _safe_queryset_list(Wallet.objects.all().order_by('name'))
+        return Response({'wallets': _safe_serialize_many(wallets, WalletSerializer)})
+    except Exception:
+        logger.exception("wallet_list failed")
+        try:
+            connection.rollback()
+        except Exception:
+            pass
+        return Response({'wallets': []})
 
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def wallet_create(request):
     """Créer un nouveau wallet crypto"""
+    if not _ensure_wallet_tables():
+        return Response(
+            {'error': "La table wallets n'est pas disponible. Relancez les migrations."},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
     serializer = WalletSerializer(data=request.data)
     if serializer.is_valid():
         wallet_id = uuid.uuid4().hex[:12]
