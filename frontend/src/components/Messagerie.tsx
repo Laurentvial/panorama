@@ -269,16 +269,36 @@ export function Messagerie() {
   async function deleteMessage(messageId: string) {
     if (!selectedRequest) return;
     if (!window.confirm('Supprimer ce message ?')) return;
+    const snapshot = selectedRequest;
+    const conversationEmptied = chatMessages.filter((m) => m.id !== messageId).length === 0;
     setDeletingMessageId(messageId);
     try {
       await apiCall(
-        `/api/clients/${selectedRequest.clientId}/conversations/${selectedRequest.conversationId}/messages/${messageId}/`,
+        `/api/clients/${snapshot.clientId}/conversations/${snapshot.conversationId}/messages/${messageId}/`,
         { method: 'DELETE' },
       );
       setDeletingMessageId(null);
-      clearApiCache(`/api/clients/${selectedRequest.clientId}/conversations/`);
-      await loadChat(selectedRequest.clientId, selectedRequest.conversationId);
-      await loadRequests({ reset: true });
+      clearApiCache(`/api/clients/${snapshot.clientId}/conversations/`);
+      clearApiCache('/api/messaging/inbox');
+      if (conversationEmptied) {
+        setChatMessages([]);
+        const nextParams = new URLSearchParams(searchParams);
+        if (
+          nextParams.get('clientId') === snapshot.clientId &&
+          nextParams.get('conversationId') === snapshot.conversationId
+        ) {
+          nextParams.delete('clientId');
+          nextParams.delete('conversationId');
+          setSearchParams(nextParams, { replace: true });
+        }
+      }
+      const refreshed = await loadRequests({ reset: true });
+      const stillThere = refreshed.some(
+        (r) => r.clientId === snapshot.clientId && r.conversationId === snapshot.conversationId,
+      );
+      if (stillThere) {
+        await loadChat(snapshot.clientId, snapshot.conversationId);
+      }
     } catch (e) {
       console.error('Error deleting message:', e);
       setDeletingMessageId(null);

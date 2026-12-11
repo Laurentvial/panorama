@@ -9581,7 +9581,13 @@ def client_conversations(request, client_id):
     manager_photo = _get_manager_profile_photo(manager_user, request) if manager_user else ''
 
     if request.method == 'GET':
-        conversations = ClientConversation.objects.filter(client=client).order_by('-updated_at', '-created_at')
+        # A thread with no messages left is gone: it must not reappear in the client list.
+        conversations = (
+            ClientConversation.objects.filter(client=client)
+            .annotate(message_count=Count('messages'))
+            .filter(message_count__gt=0)
+            .order_by('-updated_at', '-created_at')
+        )
         conv_data = ClientConversationSerializer(conversations, many=True).data
 
         # Include legacy chat as a synthetic conversation if there are messages without a conversation.
@@ -9883,9 +9889,14 @@ def client_conversation_message_detail(request, client_id, conversation_id, mess
 
     if request.method == 'DELETE':
         msg.delete()
-        if conversation:
-            conversation.updated_at = timezone.now()
-            conversation.save(update_fields=['updated_at'])
+        # Deleting the last message removes the thread. Legacy threads have no row:
+        # they disappear on their own once no unthreaded messages remain.
+        if conversation is not None:
+            if ClientChatMessage.objects.filter(conversation=conversation).exists():
+                conversation.updated_at = timezone.now()
+                conversation.save(update_fields=['updated_at'])
+            else:
+                conversation.delete()
         return Response(status=status.HTTP_204_NO_CONTENT)
 
     return Response({'error': 'Méthode non autorisée'}, status=status.HTTP_405_METHOD_NOT_ALLOWED)
@@ -15232,7 +15243,8 @@ def messaging_inbox(request):
         try:
             conv_qs = ClientConversation.objects.select_related('client').annotate(
                 last_msg_at=Max('messages__created_at'),
-            )
+                message_count=Count('messages'),
+            ).filter(message_count__gt=0)
             if client_ids is not None:
                 conv_qs = conv_qs.filter(client_id__in=client_ids)
             for conv in conv_qs:

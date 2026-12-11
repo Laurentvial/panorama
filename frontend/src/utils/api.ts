@@ -188,6 +188,13 @@ function shouldSkipGetResponseCache(endpoint: string): boolean {
   if (path === '/api/user/current' || path === '/api/user/current/') {
     return true;
   }
+  // Messaging lists change as soon as a message is deleted; a cached inbox would keep an empty thread.
+  if (path === '/api/messaging/inbox' || path === '/api/messaging/inbox/') {
+    return true;
+  }
+  if (/\/conversations\/?$/.test(path) || /\/conversations\/[^/]+\/messages\/?$/.test(path)) {
+    return true;
+  }
   return false;
 }
 

@@ -188,6 +188,14 @@ export function ManagerChatWidget({ bottomOffsetPx = 0, variant = 'floating' }: 
       const data = await apiCall(`/api/clients/${clientId}/conversations/`);
       const convs = (data?.conversations || []) as Conversation[];
       setConversations(convs);
+      const currentStillThere = !!selectedConversationId && convs.some((c) => c.id === selectedConversationId);
+      if (!currentStillThere) {
+        if (selectedConversationId) {
+          setMessages([]);
+          setView('select');
+        }
+        setSelectedConversationId(convs[0]?.id || '');
+      }
       const m = data?.manager?.name?.trim();
       if (m) setManagerName(m);
       const photo = data?.manager?.profilePhoto;
@@ -200,11 +208,6 @@ export function ManagerChatWidget({ bottomOffsetPx = 0, variant = 'floating' }: 
       if (typeof phone === 'string') setManagerPhone(phone);
       setHasAssignedManager(Boolean(data?.manager?.id));
       setManagerAvailability(mergeManagerAvailabilityFromResponse(data));
-
-      // Default selection: first conversation (often "legacy") if present.
-      if (!selectedConversationId && convs.length > 0) {
-        setSelectedConversationId(convs[0].id);
-      }
     } catch (e) {
       console.error('Error loading conversations:', e);
     } finally {
