@@ -20,6 +20,7 @@ import {
 } from '../utils/portfolioTransfers';
 import '../styles/PlatformDashboardMovers.css';
 import '../styles/PlatformPortfolio.css';
+import { isConfigStepCompletedForUser } from '../utils/clientVerificationProgress';
 
 /** Stops runaway pagination if the API omits or misreports pagination metadata. */
 const DASHBOARD_PAGINATION_MAX_PAGES = 250;
@@ -774,45 +775,8 @@ export function PlatformDashboard() {
   };
 
   // Helper functions to check if specific config steps are completed
-  const isConfigStepCompleted = (configStepNumber: number): boolean => {
-    if (!currentUser) return false;
-    
-    switch (configStepNumber) {
-      case 1: // Identity
-        return !!(currentUser.firstName || currentUser.fname) && 
-               !!(currentUser.lastName || currentUser.lname) && 
-               currentUser.sex && 
-               (currentUser.birthDate || currentUser.birth_date);
-      
-      case 2: // Address
-        return !!(currentUser.address && currentUser.postalCode && currentUser.city);
-      
-      case 3: // Profile
-        return !!(currentUser.primaryProfession || currentUser.primary_profession) && 
-               !!(currentUser.employerName || currentUser.employer_name) && 
-               currentUser.annualNetIncome && 
-               currentUser.totalLiquidities;
-      
-      case 4: // Preferences
-        return Array.isArray(currentUser.preferences) && currentUser.preferences.length > 0;
-      
-      case 5: // Objectives
-        return !!(currentUser.tradingObjective || currentUser.trading_objective) && 
-               !!(currentUser.plannedInvestment12m || currentUser.planned_investment_12m);
-      
-      case 6: // Compliance
-        return Array.isArray(currentUser.complianceFamilyFlags) && currentUser.complianceFamilyFlags.length > 0;
-      
-      case 7: // Funds Sources
-        return Array.isArray(currentUser.fundsSources) && currentUser.fundsSources.length > 0;
-      
-      case 8: // KYC
-        return currentUser.kycStatus === 'approved' || currentUser.kycStatus === 'submitted';
-      
-      default:
-        return false;
-    }
-  };
+  const isConfigStepCompleted = (configStepNumber: number): boolean =>
+    isConfigStepCompletedForUser(currentUser, configStepNumber);
 
   // Check completion status for each step
   const isStep1Completed = (() => {

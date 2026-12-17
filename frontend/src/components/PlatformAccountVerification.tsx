@@ -9,6 +9,7 @@ import { useUser } from '../contexts/UserContext';
 import { ACCESS_TOKEN, CLIENT_ACCESS_TOKEN } from '../utils/constants';
 import { apiCall } from '../utils/api';
 import { getApiBaseUrl } from '../utils/apiBaseUrl';
+import { isConfigStepCompletedForUser } from '../utils/clientVerificationProgress';
 
 import { useIsMobile } from './ui/use-mobile';
 
@@ -662,59 +663,6 @@ export function PlatformAccountVerification() {
       setStep(null);
     }
   }, [step, verificationConfig]);
-
-  // Helper functions to check if specific config steps are completed
-  const isConfigStepCompletedForUser = (user: typeof currentUser, configStepNumber: number): boolean => {
-    if (!user) return false;
-
-    const hasValue = (...keys: string[]): boolean =>
-      keys.some((key) => {
-        const value = (user as any)?.[key];
-        if (value === null || value === undefined) return false;
-        if (typeof value === 'string') return value.trim().length > 0;
-        return true;
-      });
-
-    const hasArrayValues = (...keys: string[]): boolean =>
-      keys.some((key) => Array.isArray((user as any)?.[key]) && ((user as any)[key] as unknown[]).length > 0);
-    
-    switch (configStepNumber) {
-      case 1: // Identity
-        return hasValue('firstName', 'fname') &&
-               hasValue('lastName', 'lname') &&
-               hasValue('sex') &&
-               hasValue('birthDate', 'birth_date');
-      
-      case 2: // Address
-        return hasValue('address') &&
-               hasValue('postalCode', 'postal_code') &&
-               hasValue('city');
-      
-      case 3: // Profile
-        return hasValue('primaryProfession', 'primary_profession') &&
-               hasValue('annualNetIncome', 'annual_net_income') &&
-               hasValue('totalLiquidities', 'total_liquidities');
-      
-      case 4: // Preferences
-        return hasArrayValues('preferences');
-      
-      case 5: // Objectives
-        return hasValue('tradingObjective', 'trading_objective') &&
-               hasValue('plannedInvestment12m', 'planned_investment_12m');
-      
-      case 6: // Compliance
-        return hasArrayValues('complianceFamilyFlags', 'compliance_family_flags');
-      
-      case 7: // Funds Sources
-        return hasArrayValues('fundsSources', 'funds_sources');
-      
-      case 8: // KYC
-        return ['approved', 'submitted'].includes((user.kycStatus || user.kyc_status || '').toString());
-      
-      default:
-        return false;
-    }
-  };
 
   const isConfigStepCompleted = (configStepNumber: number): boolean =>
     isConfigStepCompletedForUser(currentUser, configStepNumber);
