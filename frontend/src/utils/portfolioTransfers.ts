@@ -118,6 +118,83 @@ const resolveProductId = (value: any): string | null => {
   return id ? id : null;
 };
 
+export type ProductCatalogLookup = Map<string, any> | Record<string, any>;
+
+const getCatalogProduct = (productsById: ProductCatalogLookup, productId: string): any => {
+  const id = String(productId).trim();
+  if (!id) return undefined;
+  if (productsById instanceof Map) return productsById.get(id);
+  return (productsById as Record<string, any>)[id];
+};
+
+const readTransactionLinkedProductId = (transaction: any): string | null =>
+  normalizeProductEndpointId(transaction?.productId ?? transaction?.product_id ?? null);
+
+const readSubscriptionProductId = (transaction: any): string | null => {
+  const details = transaction?.subscription_details ?? transaction?.subscriptionDetails ?? {};
+  return normalizeProductEndpointId(details?.productId);
+};
+
+/** Nom affiché : catalogue (CRM) d'abord ; sinon libellé transaction seulement s'il correspond à ce productId. */
+export const resolveProductDisplayName = (
+  productId: string,
+  productsById: ProductCatalogLookup,
+  transaction?: any
+): string => {
+  const id = String(productId).trim();
+  if (!id) return '';
+
+  const catalogName = String(getCatalogProduct(productsById, id)?.name ?? '').trim();
+  if (catalogName) return catalogName;
+
+  if (transaction) {
+    if (readTransactionLinkedProductId(transaction) === id) {
+      const fromTxn = String(transaction?.productName ?? transaction?.product_name ?? '').trim();
+      if (fromTxn) return fromTxn;
+    }
+    if (readSubscriptionProductId(transaction) === id) {
+      const details = transaction?.subscription_details ?? transaction?.subscriptionDetails ?? {};
+      const fromSub = String(details?.productName ?? '').trim();
+      if (fromSub) return fromSub;
+    }
+  }
+
+  return id;
+};
+
+export const resolveProductDisplayType = (
+  productId: string,
+  productsById: ProductCatalogLookup,
+  transaction?: any
+): string => {
+  const id = String(productId).trim();
+  const product = getCatalogProduct(productsById, id);
+  const fromCatalog = String(product?.type ?? product?.subcategory ?? '').trim();
+  if (fromCatalog) return fromCatalog;
+  if (transaction && readTransactionLinkedProductId(transaction) === id) {
+    return String(transaction?.productType ?? transaction?.product_type ?? '').trim();
+  }
+  return '';
+};
+
+export const resolveProductDisplayReference = (
+  productId: string,
+  productsById: ProductCatalogLookup,
+  transaction?: any
+): string => {
+  const id = String(productId).trim();
+  const fromCatalog = String(getCatalogProduct(productsById, id)?.reference ?? '').trim();
+  if (fromCatalog) return fromCatalog;
+  if (transaction && readTransactionLinkedProductId(transaction) === id) {
+    return String(transaction?.productReference ?? transaction?.product_reference ?? '').trim();
+  }
+  if (transaction && readSubscriptionProductId(transaction) === id) {
+    const details = transaction?.subscription_details ?? transaction?.subscriptionDetails ?? {};
+    return String(details?.productReference ?? details?.product_reference ?? '').trim();
+  }
+  return '';
+};
+
 const TERM_GAIN_POSITION_STATUSES = new Set(['pending', 'open', 'done']);
 
 /** Sum profit_loss on pending + open + done positions for one product (gains attendus au terme). */

@@ -10,6 +10,9 @@ import {
   computeProductAccruedGains,
   getTransferGlobalDelta,
   getTransferProductMovements,
+  resolveProductDisplayName,
+  resolveProductDisplayReference,
+  resolveProductDisplayType,
   sumOpenPositionAccruedGains,
 } from '../utils/portfolioTransfers';
 import {
@@ -421,17 +424,23 @@ export function ClientPortfolioTab({ client, clientId, onRefresh, refreshToken =
       if (!amount) continue;
 
       const applyDelta = (productId: string, delta: number) => {
-        const product = productsById.get(String(productId));
-        const prev = map.get(String(productId)) || {
-          productId: String(productId),
-          name: t?.productName || t?.product_name || product?.name || String(productId),
-          type: t?.productType || t?.product_type || product?.type || product?.subcategory || product?.category || '',
-          reference: t?.productReference || t?.product_reference || product?.reference || '',
+        const key = String(productId);
+        const displayName = resolveProductDisplayName(key, productsById, t) || key;
+        const displayType = resolveProductDisplayType(key, productsById, t);
+        const displayReference = resolveProductDisplayReference(key, productsById, t);
+        const prev = map.get(key) || {
+          productId: key,
+          name: displayName,
+          type: displayType,
+          reference: displayReference,
           invested: 0,
           pnl: 0,
         };
-        map.set(String(productId), {
+        map.set(key, {
           ...prev,
+          name: displayName || prev.name,
+          type: displayType || prev.type,
+          reference: displayReference || prev.reference,
           invested: prev.invested + delta,
         });
       };
@@ -452,7 +461,17 @@ export function ClientPortfolioTab({ client, clientId, onRefresh, refreshToken =
       }
     }
 
-    return Array.from(map.values()).filter((p) => p.invested > 0.009);
+    return Array.from(map.values())
+      .map((p) => {
+        const catalog = productsById.get(String(p.productId));
+        return {
+          ...p,
+          name: String(catalog?.name ?? '').trim() || p.name,
+          type: String(catalog?.type ?? '').trim() || p.type,
+          reference: String(catalog?.reference ?? '').trim() || p.reference,
+        };
+      })
+      .filter((p) => p.invested > 0.009);
   }, [transactions, positions, productsById]);
 
   const holdingsRows = useMemo(() => {
@@ -478,7 +497,7 @@ export function ClientPortfolioTab({ client, clientId, onRefresh, refreshToken =
       return {
         kind: 'product' as const,
         key: `product-${p.productId}`,
-        name: p.name,
+        name: String(product?.name ?? '').trim() || p.name,
         logoUrl: String(product?.imageUrl || product?.image_url || '').trim(),
         type: p.type || 'Produit',
         reference: p.reference || '-',

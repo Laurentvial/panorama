@@ -11,6 +11,25 @@ from urllib.parse import urlparse, unquote, quote
 
 COMPLETED_TRANSACTION_STATUSES = ('valide', 'cloture')
 
+_TRANSFER_RESERVED_ENDPOINTS = frozenset({'solde', 'trading'})
+
+
+def _transfer_endpoint_product_id(instance):
+    """
+    Product id carried by transfer_from/transfer_to.
+    May differ from transaction.product_id when the FK was set on another leg of the transfer.
+    """
+    txn_type = (getattr(instance, 'type', None) or '').strip()
+    if txn_type != 'transfert':
+        return getattr(instance, 'product_id', None)
+    to_id = (getattr(instance, 'transfer_to', None) or '').strip()
+    from_id = (getattr(instance, 'transfer_from', None) or '').strip()
+    if to_id and to_id.lower() not in _TRANSFER_RESERVED_ENDPOINTS:
+        return to_id
+    if from_id and from_id.lower() not in _TRANSFER_RESERVED_ENDPOINTS:
+        return from_id
+    return getattr(instance, 'product_id', None)
+
 
 def _sync_auth_user_id_sequence_if_needed():
     """
@@ -1394,10 +1413,24 @@ class TransactionSerializer(serializers.ModelSerializer):
         ret['from'] = instance.transfer_from
         ret['to'] = instance.transfer_to
         ret['amountCurrency'] = (getattr(instance, 'amount_currency', None) or 'EUR').strip().upper()
-        if instance.product:
-            ret['productId'] = instance.product.id
-            ret['productName'] = instance.product.name
-            ret['productReference'] = instance.product.reference
+        product_for_display = None
+        endpoint_product_id = _transfer_endpoint_product_id(instance)
+        if endpoint_product_id:
+            try:
+                product_for_display = (
+                    Product.objects.filter(id=endpoint_product_id)
+                    .only('id', 'name', 'reference', 'type')
+                    .first()
+                )
+            except Exception:
+                product_for_display = None
+        if not product_for_display and instance.product:
+            product_for_display = instance.product
+        if product_for_display:
+            ret['productId'] = product_for_display.id
+            ret['productName'] = product_for_display.name
+            ret['productReference'] = product_for_display.reference
+            ret['productType'] = getattr(product_for_display, 'type', None) or ''
         if getattr(instance, 'asset', None):
             ret['assetId'] = instance.asset.id
             ret['assetName'] = instance.asset.name

@@ -16,6 +16,9 @@ import {
   computeNetContributions,
   getTransferGlobalDelta,
   getTransferProductMovements,
+  resolveProductDisplayName,
+  resolveProductDisplayReference,
+  resolveProductDisplayType,
   sumOpenPositionAccruedGains,
 } from '../utils/portfolioTransfers';
 import { PlatformPortfolioTransactionsSection } from './PlatformPortfolioTransactionsSection';
@@ -285,6 +288,15 @@ export function PlatformPortfolio() {
     return Array.from(map.values()).sort((a, b) => b.totalInvested - a.totalInvested);
   }, [positions]);
 
+  const productsById = useMemo(() => {
+    const map = new Map<string, any>();
+    for (const p of productsIndex || []) {
+      const id = p?.id != null ? String(p.id) : '';
+      if (id) map.set(id, p);
+    }
+    return map;
+  }, [productsIndex]);
+
   const investedProducts = useMemo(() => {
     // Products shown in "Actifs détenus" should reflect net transaction movement:
     // include products where inflows > outflows (net > 0), even without open asset positions.
@@ -325,21 +337,25 @@ export function PlatformPortfolio() {
       const productReference = String(t?.productReference || t?.product_reference || '').trim();
       if (productReference === 'TRADING_WALLET') return;
 
+      const displayName = resolveProductDisplayName(productId, productsById, t);
+      const displayType = resolveProductDisplayType(productId, productsById, t);
+      const displayReference = resolveProductDisplayReference(productId, productsById, t) || productReference;
+
       const prev =
         map.get(productId) || ({
           productId,
-          productName: t?.productName || t?.product_name || productId,
-          productType: t?.productType || t?.product_type || '',
-          productReference,
+          productName: displayName || productId,
+          productType: displayType,
+          productReference: displayReference,
           netInvested: 0,
           latestDateIso: null,
         } as const);
 
       map.set(productId, {
         ...prev,
-        productName: t?.productName || prev.productName,
-        productType: t?.productType || t?.product_type || prev.productType,
-        productReference: productReference || prev.productReference,
+        productName: displayName || prev.productName,
+        productType: displayType || prev.productType,
+        productReference: displayReference || prev.productReference,
         netInvested: prev.netInvested + delta,
         latestDateIso: pickLatestIso(prev.latestDateIso, t?.datetime || null),
       });
@@ -401,9 +417,18 @@ export function PlatformPortfolio() {
     }
 
     return Array.from(map.values())
+      .map((p) => {
+        const catalog = productsById.get(String(p.productId));
+        return {
+          ...p,
+          productName: String(catalog?.name ?? '').trim() || p.productName,
+          productType: String(catalog?.type ?? '').trim() || p.productType,
+          productReference: String(catalog?.reference ?? '').trim() || p.productReference,
+        };
+      })
       .filter((p) => p.netInvested > 0.009)
       .sort((a, b) => b.netInvested - a.netInvested);
-  }, [transactions]);
+  }, [transactions, productsById]);
 
   const assetsById = useMemo(() => {
     const map = new Map<string, any>();
@@ -413,15 +438,6 @@ export function PlatformPortfolio() {
     }
     return map;
   }, [assetsIndex]);
-
-  const productsById = useMemo(() => {
-    const map = new Map<string, any>();
-    for (const p of productsIndex || []) {
-      const id = p?.id != null ? String(p.id) : '';
-      if (id) map.set(id, p);
-    }
-    return map;
-  }, [productsIndex]);
 
   const investedByAssetFromTransactions = useMemo(() => {
     // Prefer calculating "valeur investie" from completed trade transactions.
@@ -629,7 +645,7 @@ export function PlatformPortfolio() {
       rows.push({
         kind: 'product',
         key: `product-${p.productId}`,
-        name: p.productName,
+        name: String(product?.name ?? '').trim() || p.productName,
         logoUrl: imageUrl,
         type: productTypeFromProduct || p.productType || '',
         reference: productReferenceFromProduct || p.productReference,
