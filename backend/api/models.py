@@ -874,6 +874,7 @@ class AppSettings(models.Model):
             ('LU', 'Luxembourg'),
             ('CH', 'Suisse'),
             ('GR', 'Grèce'),
+            ('GB', 'Royaume-Uni'),
         ],
         default='FR',
     )

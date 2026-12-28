@@ -31,11 +31,11 @@ function MultilineBlock({ text }: { text: string }) {
   return <p style={{ ...p, whiteSpace: 'pre-wrap' }}>{t}</p>;
 }
 
-type CompanyCountry = 'FR' | 'BE' | 'LU' | 'CH';
+type CompanyCountry = 'FR' | 'BE' | 'LU' | 'CH' | 'GB';
 
 function normalizeCompanyCountry(raw: string | undefined | null): CompanyCountry {
   const c = (raw || 'FR').trim().toUpperCase();
-  if (c === 'BE' || c === 'LU' || c === 'CH') return c;
+  if (c === 'BE' || c === 'LU' || c === 'CH' || c === 'GB') return c;
   return 'FR';
 }
 
@@ -71,6 +71,12 @@ function editorIdentificationIntroParagraph(cc: CompanyCountry): string {
         'du Code de droit économique ainsi que des règles applicables en matière de protection des données lorsque celles-ci s’appliquent ; ' +
         'les présentes mentions doivent être complétées et vérifiées avec votre conseil.'
       );
+    case 'GB':
+      return (
+        intro +
+        'L’Éditeur est établi au Royaume-Uni. Des obligations d’identification du prestataire de services en ligne s’appliquent notamment ' +
+        'au titre des Electronic Commerce (EC Directive) Regulations 2002 et du Companies Act 2006 ; validez les mentions avec votre conseil.'
+      );
     default:
       return (
         intro +
@@ -102,6 +108,11 @@ function hostingLegalIntroParagraph(cc: CompanyCountry): string {
       return (
         base +
         ', conformément aux exigences du livre XII du Code de droit économique relatives au commerce électronique et aux informations à fournir.'
+      );
+    case 'GB':
+      return (
+        base +
+        ', en application du droit britannique applicable aux services de la société de l’information (notamment les Electronic Commerce (EC Directive) Regulations 2002).'
       );
     default:
       return base + ', notamment conformément à l’article 6-I 2° de la loi pour la confiance dans l’économie numérique (LCEN).';
@@ -136,6 +147,13 @@ function mediationMentionsLegalesParagraph(cc: CompanyCountry): string {
         'Lorsque des consommateurs situés dans l’Union européenne sont concernés, des règles ou plateformes communautaires peuvent en outre s’appliquer ; ' +
         'renseignez-vous auprès de votre conseil.'
       );
+    case 'GB':
+      return (
+        'En cas de litige avec un consommateur, le droit britannique et, le cas échéant, les Alternative Dispute Resolution for Consumer Disputes Regulations 2015, ' +
+        'peuvent prévoir des dispositifs de médiation ou de résolution extrajudiciaire. Les coordonnées de l’instance ou du médiateur figurent ci-dessous ' +
+        'lorsqu’elles ont été renseignées dans les paramètres. Lorsque des consommateurs situés dans l’Union européenne sont concernés, des règles ou ' +
+        'plateformes communautaires peuvent en outre s’appliquer ; renseignez-vous auprès de votre conseil.'
+      );
     default:
       return (
         'En cas de litige avec un consommateur, le droit français applicable peut prévoir une procédure de médiation ou de résolution amiable ' +
@@ -155,6 +173,8 @@ function dataProtectionAuthorityForMentions(cc: CompanyCountry): string {
       return 'la Commission nationale pour la protection des données (CNPD)';
     case 'CH':
       return 'le Préposé fédéral à la protection des données et à la transparence (PFPDT / EDÖB)';
+    case 'GB':
+      return 'l’Information Commissioner’s Office (ICO)';
     default:
       return 'la Commission nationale de l’informatique et des libertés (CNIL)';
   }
@@ -200,6 +220,13 @@ function intellectualPropertyMentionsParagraphs(cc: CompanyCountry): { protectio
           'le droit suisse de la propriété intellectuelle (notamment la loi fédérale sur le droit d’auteur et les droits voisins) et, le cas échéant, par les conventions internationales applicables',
         infringement: commonMiddle + 'du droit suisse applicable.',
       };
+    case 'GB':
+      return {
+        protection:
+          commonElements +
+          'le droit britannique de la propriété intellectuelle (notamment le Copyright, Designs and Patents Act 1988) et, le cas échéant, par les conventions internationales applicables',
+        infringement: commonMiddle + 'du droit britannique applicable.',
+      };
     default:
       return {
         protection:
@@ -233,6 +260,13 @@ function jurisdictionB2BForumParagraph(cc: CompanyCountry): string {
         'et la loi sur le droit international privé — régit la compétence des autorités et les clauses de for entre entreprises. ' +
         'Le canton, le tribunal compétent et la formulation contractuelle doivent être confirmés avec votre conseil.'
       );
+    case 'GB':
+      return (
+        'Pour les litiges opposant l’Éditeur à un professionnel (relations B2B), le droit anglais — notamment les Civil Procedure Rules ' +
+        'et les règles de droit international privé applicables — détermine les juridictions compétentes et les conditions de validité ' +
+        'd’une clause attributive de juridiction, sous réserve des règles impératives lorsque le cocontractant est un consommateur. ' +
+        'Le tribunal ou la cour à retenir et toute clause d’élection de for doivent être précisés avec votre conseil.'
+      );
     case 'FR':
     default:
       return (
@@ -254,6 +288,8 @@ function editorCountryLabel(cc: CompanyCountry): string {
       return 'Luxembourg';
     case 'CH':
       return 'Suisse';
+    case 'GB':
+      return 'Royaume-Uni';
     default:
       return 'France';
   }
@@ -261,7 +297,7 @@ function editorCountryLabel(cc: CompanyCountry): string {
 
 /** Incipit conflits de lois / consommateurs — mentions légales §10. */
 function mentionsConflictOfLawsConsumerPhrase(cc: CompanyCountry): string {
-  if (cc === 'CH') {
+  if (cc === 'CH' || cc === 'GB') {
     return 'notamment lorsque des consommateurs situés dans l’Union européenne ou d’autres États sont concernés';
   }
   return 'notamment lorsque des consommateurs situés dans un autre État de l’Espace économique européen ou en Suisse sont concernés';
@@ -290,6 +326,12 @@ function privacyLegalFrameworkIntro(cc: CompanyCountry): string {
         'Lorsque le RGPD ou le droit de l’UE s’appliquent en outre (par exemple en cas d’offre active de biens ou services vers l’Union européenne), ' +
         'leurs dispositions peuvent compléter le régime suisse ; votre conseil précisera le droit applicable au cas par cas. Faites valider ce texte avec votre conseil.'
       );
+    case 'GB':
+      return (
+        'Les traitements sont principalement régis par le UK GDPR et le Data Protection Act 2018, ainsi que par les orientations de l’ICO. ' +
+        'Lorsque le RGPD de l’UE s’applique en outre (par exemple en cas d’offre active de biens ou services vers l’Union européenne), ' +
+        'ses dispositions peuvent compléter le régime britannique ; votre conseil précisera le droit applicable au cas par cas. Faites valider ce texte avec votre conseil.'
+      );
     default:
       return privacyLegalFrameworkIntro('FR');
   }
@@ -297,10 +339,19 @@ function privacyLegalFrameworkIntro(cc: CompanyCountry): string {
 
 function cguApplicableLawLead(cc: CompanyCountry): string {
   const droit =
-    cc === 'FR' ? 'français' : cc === 'BE' ? 'belge' : cc === 'LU' ? 'luxembourgeois' : 'suisse';
-  const pays = editorCountryLabel(cc);
+    cc === 'FR'
+      ? 'français'
+      : cc === 'BE'
+        ? 'belge'
+        : cc === 'LU'
+          ? 'luxembourgeois'
+          : cc === 'GB'
+            ? 'britannique'
+            : 'suisse';
+  const established =
+    cc === 'GB' ? 'au Royaume-Uni' : `en ${editorCountryLabel(cc)}`;
   return (
-    `Les CGU sont soumises au droit ${droit} (l’Éditeur est établi en ${pays}) et, le cas échéant, aux règles impératives protectrices du consommateur dans l’État où ce dernier réside. ` +
+    `Les CGU sont soumises au droit ${droit} (l’Éditeur est établi ${established}) et, le cas échéant, aux règles impératives protectrices du consommateur dans l’État où ce dernier réside. ` +
     'En l’absence de règlement amiable, les juridictions ou instances compétentes sont celles déterminées par ces règles ; précisez-les avec votre conseil.'
   );
 }
@@ -309,6 +360,12 @@ function cguConsumerMediationInfo(cc: CompanyCountry): string {
   if (cc === 'CH') {
     return (
       'Lorsque le droit suisse applicable ou des engagements internationaux le prévoient, le consommateur peut disposer de voies de médiation ou de réclamation après une prise de contact préalable avec le service de l’Éditeur. ' +
+      'Les coordonnées du médiateur ou de l’instance désignée figurent ci-dessous lorsqu’elles ont été renseignées.'
+    );
+  }
+  if (cc === 'GB') {
+    return (
+      'Lorsque le droit britannique applicable le prévoit, le consommateur peut disposer de voies de médiation ou de résolution extrajudiciaire (ADR) après une prise de contact préalable avec le service de l’Éditeur. ' +
       'Les coordonnées du médiateur ou de l’instance désignée figurent ci-dessous lorsqu’elles ont été renseignées.'
     );
   }
@@ -337,6 +394,10 @@ function cguModificationConsumerLaw(cc: CompanyCountry): string {
       return (
         'Pour les consommateurs au sens du droit suisse, toute modification substantielle des CGU pourra, le cas échéant, devoir être communiquée selon les règles applicables à votre secteur (y compris lois fédérales et cantonales) ; renseignez-vous auprès de votre conseil.'
       );
+    case 'GB':
+      return (
+        'Pour les consommateurs au sens du droit britannique, toute modification substantielle des CGU pourra, le cas échéant, devoir être communiquée selon les règles applicables (notamment le Consumer Rights Act 2015) ; renseignez-vous auprès de votre conseil.'
+      );
     default:
       return cguModificationConsumerLaw('FR');
   }
@@ -360,12 +421,22 @@ function privacyMarketingLawClause(cc: CompanyCountry): string {
       return (
         'consentement ou autre fondement prévu par la LPD et le droit suisse sur la concurrence et les pratiques commerciales (p. ex. LCD) selon les cas — à affiner avec votre conseil.'
       );
+    case 'GB':
+      return (
+        'consentement ou autre fondement prévu par le UK GDPR et les Privacy and Electronic Communications Regulations (PECR) — à affiner avec votre conseil.'
+      );
     default:
       return privacyMarketingLawClause('FR');
   }
 }
 
 function privacyProcessorClause(cc: CompanyCountry): string {
+  if (cc === 'GB') {
+    return (
+      'Nous pouvons recourir à des sous-traitants agissant pour notre compte et selon nos instructions (article 28 du UK GDPR, et le cas échéant l’article 28 du RGPD lorsque celui-ci s’applique) : hébergement ou infogérance, envoi d’emails ou SMS, ' +
+      'outils de messagerie, support technique, analyse de sécurité, solution de paiement le cas échéant, etc. Nous nous assurons que des garanties contractuelles appropriées sont mises en place.'
+    );
+  }
   if (cc === 'CH') {
     return (
       'Nous pouvons recourir à des mandataires ou prestataires de traitement agissant pour notre compte selon les instructions prévues par la LPD et, lorsque le RGPD s’applique en parallèle, selon l’article 28 du RGPD ' +
@@ -387,6 +458,8 @@ function privacyRightsSectionTitle(cc: CompanyCountry): string {
       return '8. Vos droits (RGPD et droit national)';
     case 'CH':
       return '8. Vos droits (LPD et droit applicable)';
+    case 'GB':
+      return '8. Vos droits (UK GDPR et Data Protection Act 2018)';
     default:
       return privacyRightsSectionTitle('FR');
   }
@@ -402,6 +475,8 @@ function privacyOppositionProspectionLaw(cc: CompanyCountry): string {
       return 'les conditions prévues par le droit luxembourgeois applicable ;';
     case 'CH':
       return 'les conditions prévues par le droit suisse applicable (y compris LCD / LCarte lorsque pertinent) ;';
+    case 'GB':
+      return 'les conditions prévues par le droit britannique applicable (PECR et Consumer Rights Act lorsque pertinent) ;';
     default:
       return privacyOppositionProspectionLaw('FR');
   }
@@ -417,12 +492,19 @@ function privacyDpaWebsite(cc: CompanyCountry): { href: string; label: string } 
       return { href: 'https://cnpd.public.lu', label: 'cnpd.public.lu' };
     case 'CH':
       return { href: 'https://www.edoeb.admin.ch', label: 'www.edoeb.admin.ch' };
+    case 'GB':
+      return { href: 'https://ico.org.uk', label: 'ico.org.uk' };
     default:
       return privacyDpaWebsite('FR');
   }
 }
 
 function privacyJurisdictionFooter(cc: CompanyCountry): string {
+  if (cc === 'GB') {
+    return (
+      'Vous pouvez également saisir la juridiction compétente selon le droit britannique et, lorsque le RGPD ou le droit de l’UE s’appliquent par ailleurs, les juridictions prévues par ces textes ; renseignez-vous auprès de votre conseil.'
+    );
+  }
   if (cc === 'CH') {
     return (
       'Vous pouvez également saisir la juridiction civile compétente selon le droit suisse et, lorsque le RGPD ou le droit de l’UE s’appliquent par ailleurs, les juridictions prévues par ces textes ; renseignez-vous auprès de votre conseil.'
@@ -434,6 +516,12 @@ function privacyJurisdictionFooter(cc: CompanyCountry): string {
 }
 
 function privacyBreachNotificationParagraph(cc: CompanyCountry): string {
+  if (cc === 'GB') {
+    return (
+      'En cas de violation de données personnelles susceptible d’engendrer un risque pour les personnes concernées, nous documentons l’incident et appliquons les obligations prévues par le UK GDPR ' +
+      '(notification à l’ICO, information des personnes concernées lorsque la loi l’exige) et, lorsque le RGPD de l’UE s’applique, les articles 33 et 34 de ce règlement.'
+    );
+  }
   if (cc === 'CH') {
     return (
       'En cas de violation de données personnelles susceptible d’engendrer un risque pour les personnes concernées, nous documentons l’incident et appliquons les obligations prévues par la LPD ' +
@@ -463,6 +551,11 @@ function cookiesLegalFrameworkParagraph(cc: CompanyCountry): string {
       return (
         'Les règles applicables sont en premier lieu la LPD et les recommandations du PFPDT sur les traceurs. Lorsque vous ciblez des personnes dans l’Union européenne, le RGPD et le droit européen des cookies peuvent s’appliquer en parallèle ; validez votre dispositif avec votre conseil.'
       );
+    case 'GB':
+      return (
+        'Les règles applicables sont en premier lieu le UK GDPR, le Data Protection Act 2018 et les Privacy and Electronic Communications Regulations (PECR), ainsi que les orientations de l’ICO. ' +
+        'Lorsque vous ciblez des personnes dans l’Union européenne, le RGPD et le droit européen des cookies peuvent s’appliquer en parallèle ; validez votre dispositif avec votre conseil.'
+      );
     default:
       return cookiesLegalFrameworkParagraph('FR');
   }
@@ -478,12 +571,20 @@ function cookiesBannerEquivalenceLead(cc: CompanyCountry): string {
       return 'Les boutons « Refuser » et « Accepter » doivent être présentés avec un degré d’importance équivalent lorsque le droit applicable l’exige (orientations de la CNPD).';
     case 'CH':
       return 'Les options d’acceptation et de refus doivent être claires, lisibles et non trompeuses selon le droit suisse et les recommandations du PFPDT ; adaptez le bandeau avec votre conseil.';
+    case 'GB':
+      return 'Les boutons « Refuser » et « Accepter » doivent être présentés de manière claire, lisible et non trompeuse selon le droit britannique et les orientations de l’ICO ; adaptez le bandeau avec votre conseil.';
     default:
       return cookiesBannerEquivalenceLead('FR');
   }
 }
 
 function cookiesPersonalDataLawParagraph(cc: CompanyCountry): string {
+  if (cc === 'GB') {
+    return (
+      'Les cookies et traceurs peuvent conduire à la collecte d’informations permettant de vous identifier directement ou indirectement (adresse IP, identifiant unique, croisement avec d’autres données). ' +
+      'Ces traitements relèvent en principe du UK GDPR et des PECR ; lorsque le RGPD s’applique en outre, ses règles sont également prises en compte.'
+    );
+  }
   if (cc === 'CH') {
     return (
       'Les cookies et traceurs peuvent conduire à la collecte d’informations permettant de vous identifier directement ou indirectement (adresse IP, identifiant unique, croisement avec d’autres données). ' +
@@ -499,6 +600,9 @@ function cookiesPersonalDataLawParagraph(cc: CompanyCountry): string {
 function privacyPurposesSectionTitle(cc: CompanyCountry): string {
   if (cc === 'CH') {
     return '5. Finalités du traitement et bases légales (LPD ; RGPD lorsque applicable)';
+  }
+  if (cc === 'GB') {
+    return '5. Finalités du traitement et bases légales (UK GDPR ; RGPD lorsque applicable)';
   }
   return '5. Finalités du traitement et bases légales (article 6 du RGPD)';
 }

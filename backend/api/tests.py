@@ -556,6 +556,12 @@ class TextVariablesTest(SimpleTestCase):
         self.assertEqual(variables["company_country"], "Suisse")
         self.assertEqual(variables["siret"], "")
 
+        settings.company_country = "GB"
+        self.assertEqual(
+            build_platform_variables_from_settings(settings)["company_country"],
+            "Royaume-Uni",
+        )
+
     def test_apply_to_product_dict_resolves_description_and_cgv(self):
         from .text_variables import apply_to_product_dict
 

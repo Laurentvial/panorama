@@ -12,6 +12,7 @@ const COMPANY_COUNTRY_LABELS: Record<string, string> = {
   LU: 'Luxembourg',
   CH: 'Suisse',
   GR: 'Grèce',
+  GB: 'Royaume-Uni',
 };
 
 export const PRODUCT_TEXT_VARIABLES: ProductTextVariable[] = [

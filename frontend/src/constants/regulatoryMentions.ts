@@ -1,4 +1,4 @@
-export type CompanyCountryCode = 'FR' | 'BE' | 'LU' | 'CH' | 'GR';
+export type CompanyCountryCode = 'FR' | 'BE' | 'LU' | 'CH' | 'GR' | 'GB';
 
 export type RegulatoryMentionOption = {
   value: string;
@@ -11,6 +11,7 @@ export const REGULATORY_COUNTRY_LABELS: Record<CompanyCountryCode, string> = {
   LU: 'Luxembourg',
   CH: 'Suisse',
   GR: 'Grèce',
+  GB: 'Royaume-Uni',
 };
 
 function option(
@@ -49,9 +50,12 @@ export const REGULATORY_MENTIONS_BY_COUNTRY: Record<CompanyCountryCode, Regulato
   GR: [
     option('GR', 'HCMC', 'Commission hellénique du marché des capitaux'),
   ],
+  GB: [
+    option('GB', 'FCA', 'Financial Conduct Authority'),
+  ],
 };
 
-export const REGULATORY_COUNTRY_ORDER: CompanyCountryCode[] = ['FR', 'BE', 'LU', 'CH', 'GR'];
+export const REGULATORY_COUNTRY_ORDER: CompanyCountryCode[] = ['FR', 'BE', 'LU', 'CH', 'GR', 'GB'];
 
 export function getAllRegulatoryOptions(): RegulatoryMentionOption[] {
   return REGULATORY_COUNTRY_ORDER.flatMap(

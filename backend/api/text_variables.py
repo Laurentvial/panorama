@@ -43,6 +43,7 @@ _COMPANY_COUNTRY_LABELS: dict[str, str] = {
     "LU": "Luxembourg",
     "CH": "Suisse",
     "GR": "Grèce",
+    "GB": "Royaume-Uni",
 }
 
 _VARIABLE_PATTERN = re.compile(r"\{\{\s*([a-zA-Z_][a-zA-Z0-9_]*)\s*\}\}")

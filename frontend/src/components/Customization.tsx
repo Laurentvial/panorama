@@ -80,7 +80,7 @@ export function Customization() {
       setDpoContact(settings.dpo_contact || '');
       setConsumerMediator(settings.consumer_mediator || '');
       setRegulatoryMentions(settings.regulatory_mentions || '');
-      const loadedCountry = ['FR', 'BE', 'LU', 'CH', 'GR'].includes(
+      const loadedCountry = ['FR', 'BE', 'LU', 'CH', 'GR', 'GB'].includes(
         (settings.company_country || 'FR').toUpperCase()
       )
         ? (settings.company_country || 'FR').toUpperCase()
@@ -356,7 +356,7 @@ export function Customization() {
     setDpoContact(settings?.dpo_contact || '');
     setConsumerMediator(settings?.consumer_mediator || '');
     setRegulatoryMentions(settings?.regulatory_mentions || '');
-    const resetCountry = ['FR', 'BE', 'LU', 'CH', 'GR'].includes(
+    const resetCountry = ['FR', 'BE', 'LU', 'CH', 'GR', 'GB'].includes(
       (settings?.company_country || 'FR').toUpperCase()
     )
       ? (settings?.company_country || 'FR').toUpperCase()
@@ -473,9 +473,9 @@ export function Customization() {
           <CardDescription>
             Ces champs alimentent les pages « Mentions légales », politiques et CGU côté client. L&apos;éditeur
             peut être établi en <strong>France</strong>, en <strong>Suisse</strong>, au <strong>Luxembourg</strong>,{' '}
-            en <strong>Belgique</strong> ou en <strong>Grèce</strong> : renseignez uniquement les identifiants et
-            mentions pertinents pour votre pays (ex. SIREN/SIRET en France, n° IDE/UID en Suisse, BCE en Belgique,
-            RCSL au Luxembourg).
+            en <strong>Belgique</strong>, en <strong>Grèce</strong> ou au <strong>Royaume-Uni</strong> : renseignez
+            uniquement les identifiants et mentions pertinents pour votre pays (ex. SIREN/SIRET en France, n° IDE/UID
+            en Suisse, BCE en Belgique, RCSL au Luxembourg, Companies House au Royaume-Uni).
             Faites valider le texte juridique par un conseil local.
           </CardDescription>
         </CardHeader>
@@ -497,6 +497,7 @@ export function Customization() {
                 <option value="LU">Luxembourg</option>
                 <option value="CH">Suisse</option>
                 <option value="GR">Grèce</option>
+                <option value="GB">Royaume-Uni</option>
               </select>
               <p className="text-muted-foreground text-sm">
                 Ce choix adapte notamment le paragraphe sur les juridictions compétentes et la clause de for entre
@@ -510,7 +511,7 @@ export function Customization() {
                   id="legal-form"
                   value={legalForm}
                   onChange={(e) => setLegalForm(e.target.value)}
-                  placeholder="ex. SAS / SARL (FR), SA / Sàrl (CH), S.à r.l. (LU), SPRL / SA (BE)"
+                  placeholder="ex. SAS / SARL (FR), SA / Sàrl (CH), S.à r.l. (LU), SPRL / SA (BE), Ltd / LLP / plc (GB)"
                 />
               </div>
               <div className="space-y-2">
@@ -519,7 +520,7 @@ export function Customization() {
                   id="share-capital"
                   value={shareCapital}
                   onChange={(e) => setShareCapital(e.target.value)}
-                  placeholder="ex. 10 000 EUR / CHF selon la devise du capital"
+                  placeholder="ex. 10 000 EUR / CHF / GBP selon la devise du capital"
                 />
               </div>
               <div className="space-y-2">
@@ -528,7 +529,7 @@ export function Customization() {
                   id="siren"
                   value={siren}
                   onChange={(e) => setSiren(e.target.value)}
-                  placeholder="FR : SIREN (9) · BE : n° BCE · CH : UID (CHE-xxx.xxx.xxx) · LU : matricule"
+                  placeholder="FR : SIREN (9) · BE : n° BCE · CH : UID (CHE-xxx.xxx.xxx) · LU : matricule · GB : Company Number"
                 />
               </div>
               <div className="space-y-2">
@@ -546,7 +547,7 @@ export function Customization() {
                   id="rcs"
                   value={rcs}
                   onChange={(e) => setRcs(e.target.value)}
-                  placeholder="ex. RCS Paris · RCS Luxembourg · RC du canton (CH) · BCE / KBO (BE)"
+                  placeholder="ex. RCS Paris · RCS Luxembourg · RC du canton (CH) · BCE / KBO (BE) · Companies House (GB)"
                 />
               </div>
               <div className="space-y-2 md:col-span-2">
@@ -555,7 +556,7 @@ export function Customization() {
                   id="vat-number"
                   value={vatNumber}
                   onChange={(e) => setVatNumber(e.target.value)}
-                  placeholder="ex. FR…, BE…, LU… (TVA intracommunautaire UE) ; CH : mention UID / TVA si reçu"
+                  placeholder="ex. FR…, BE…, LU… (TVA UE) ; GB : VAT GB… ; CH : mention UID / TVA si reçu"
                 />
               </div>
             </div>
@@ -596,7 +597,7 @@ export function Customization() {
                 id="consumer-mediator"
                 value={consumerMediator}
                 onChange={(e) => setConsumerMediator(e.target.value)}
-                placeholder="FR/BE/LU : médiateur de la consommation ; CH : instance ou procédure équivalente selon votre secteur — sur avis juridique"
+                placeholder="FR/BE/LU : médiateur de la consommation ; GB : ADR / ombudsman ; CH : instance ou procédure équivalente selon votre secteur — sur avis juridique"
                 rows={4}
                 className="resize-y min-h-[88px]"
               />

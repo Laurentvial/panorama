@@ -30,7 +30,7 @@ export interface AppSettings {
   dpo_contact?: string;
   consumer_mediator?: string;
   regulatory_mentions?: string;
-  /** Pays d'établissement de l'éditeur : FR, BE, LU, CH — affichage droit applicable / juridictions sur les pages légales */
+  /** Pays d'établissement de l'éditeur : FR, BE, LU, CH, GR, GB — affichage droit applicable / juridictions sur les pages légales */
   company_country?: string;
   primary_color: string;
   secondary_color?: string;
