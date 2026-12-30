@@ -32,7 +32,20 @@ export function LivePriceNumber({
   intervalMs = 1000,
 }: LivePriceNumberProps) {
   const display = useJitteredPrice(realPrice, previousHint, intervalMs);
-  const flashDirection = usePriceFlash(display);
+
+  // Track the direction of the last visible change and keep that color until
+  // the next change: green while the price ticks up, red while it ticks down.
+  const prevDisplayRef = useRef<number | null>(null);
+  const [direction, setDirection] = useState<'up' | 'down' | null>(null);
+
+  useEffect(() => {
+    if (display == null || !Number.isFinite(display)) return;
+    const prev = prevDisplayRef.current;
+    if (prev != null && display !== prev) {
+      setDirection(display > prev ? 'up' : 'down');
+    }
+    prevDisplayRef.current = display;
+  }, [display]);
 
   const value = display != null && Number.isFinite(display) ? display : realPrice;
 
@@ -41,15 +54,14 @@ export function LivePriceNumber({
       ? value.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : fallback ?? null;
 
-  // Drive the text color directly: green on an up-tick, red on a down-tick,
-  // easing back to the base color via a CSS transition. This is deterministic
-  // regardless of the base color or style precedence.
+  // Drive the text color directly (overrides any base color from `style`),
+  // with a smooth transition between red and green.
   const flashColor =
-    flashDirection === 'up' ? '#10b981' : flashDirection === 'down' ? '#ef4444' : undefined;
+    direction === 'up' ? '#10b981' : direction === 'down' ? '#ef4444' : undefined;
 
   const mergedStyle: React.CSSProperties = {
     ...style,
-    transition: 'color 0.6s ease-out',
+    transition: 'color 0.5s ease-out',
     ...(flashColor ? { color: flashColor } : null),
   };
 
