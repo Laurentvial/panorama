@@ -11,7 +11,97 @@ import { MdPadding } from 'react-icons/md';
 import { useIsMobile } from './ui/use-mobile';
 import { logPlatformAction } from '../utils/platformLogger';
 import { formatSubcategoryForDisplay } from './transactionUtils';
+import { usePriceFlash } from '../hooks/usePriceFlash';
 import '../styles/PlatformPortfolio.css';
+import '../styles/PriceFlash.css';
+
+type LiveQuote = { price: number | null; change: number | null; changePercent: number | null };
+
+// Shared price + change block for asset cards, with a green/red flash on live updates.
+function AssetPriceBlock({ asset, live }: { asset: any; live?: LiveQuote }) {
+  const hasLast = asset.lastPrice !== undefined && asset.lastPrice !== null;
+  const basePrice = hasLast ? asset.lastPrice : asset.price;
+  const price = live?.price != null && Number.isFinite(live.price) ? live.price : basePrice;
+  const priceChange =
+    live?.change != null && Number.isFinite(live.change) ? live.change : asset.priceChange;
+  const priceChangePercent =
+    live?.changePercent != null && Number.isFinite(live.changePercent)
+      ? live.changePercent
+      : asset.priceChangePercent;
+
+  const flashValue = typeof price === 'number' ? price : Number(price);
+  const flashDirection = usePriceFlash(Number.isFinite(flashValue) ? flashValue : null);
+  const flashClass = flashDirection ? `price-flash price-flash-${flashDirection}` : '';
+
+  if (!((asset.lastPrice !== undefined && asset.lastPrice !== null) || asset.price !== undefined)) {
+    return null;
+  }
+
+  return (
+    <div style={{ marginBottom: '16px' }}>
+      <div
+        className={flashClass}
+        style={{ fontSize: '24px', fontWeight: '700', color: '#111827', marginBottom: '8px' }}
+      >
+        {typeof price === 'number'
+          ? price.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+          : price}
+        {asset.currency && ` ${asset.currency}`}
+      </div>
+
+      {(priceChangePercent !== undefined && priceChangePercent !== null) ||
+      (priceChange !== undefined && priceChange !== null) ||
+      asset.changePercent !== undefined ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+          {priceChange !== undefined && priceChange !== null && (
+            <div
+              style={{
+                fontSize: '14px',
+                fontWeight: '600',
+                color: (priceChange || 0) >= 0 ? '#10b981' : '#ef4444',
+              }}
+            >
+              {(priceChange || 0) >= 0 ? '+' : ''}
+              {typeof priceChange === 'number'
+                ? priceChange.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+                : priceChange}
+            </div>
+          )}
+
+          {priceChangePercent !== undefined && priceChangePercent !== null ? (
+            <div
+              style={{
+                fontSize: '14px',
+                fontWeight: '600',
+                color: (priceChangePercent || 0) >= 0 ? '#10b981' : '#ef4444',
+              }}
+            >
+              ({(priceChangePercent || 0) >= 0 ? '+' : ''}
+              {typeof priceChangePercent === 'number'
+                ? priceChangePercent.toFixed(2)
+                : priceChangePercent}%)
+            </div>
+          ) : (
+            asset.changePercent !== undefined && (
+              <div
+                style={{
+                  fontSize: '14px',
+                  fontWeight: '600',
+                  color: (asset.changePercent || 0) >= 0 ? '#10b981' : '#ef4444',
+                }}
+              >
+                ({(asset.changePercent || 0) >= 0 ? '+' : ''}
+                {typeof asset.changePercent === 'number'
+                  ? asset.changePercent.toFixed(2)
+                  : asset.changePercent}%)
+              </div>
+            )
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
 
 // Component for asset logo with fallback
 function AssetLogo({ logoUrl, name, productType, typeColor, getProductTypeIcon }: any) {
@@ -48,6 +138,7 @@ export function PlatformDiscover() {
   const [loading, setLoading] = useState(true);
   const [selectedTypeFilter, setSelectedTypeFilter] = useState<string>('smart_portfolio');
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [livePrices, setLivePrices] = useState<Record<string, LiveQuote>>({});
   const featuredSliderRef = useRef<HTMLDivElement | null>(null);
 
   const parseFeatured = (value: any): boolean => {
@@ -70,6 +161,65 @@ export function PlatformDiscover() {
       loadDiscoverData();
     }
   }, [currentUser]);
+
+  // Live price polling for displayed external assets. Staggered + capped to
+  // protect provider API quotas; paused while the browser tab is hidden.
+  useEffect(() => {
+    const MAX_POLLED = 24;
+    const POLL_MS = 20000;
+    const STAGGER_MS = 350;
+
+    const pollable = (assets || [])
+      .filter((a: any) => a?.id && (a.alphaVantageSymbol || a.type))
+      .slice(0, MAX_POLLED);
+
+    if (pollable.length === 0) return;
+
+    let cancelled = false;
+
+    const fetchOne = async (assetId: string) => {
+      try {
+        const res: any = await apiCall(`/api/assets/${assetId}/live-quote/`, { method: 'GET' });
+        if (cancelled || !res) return;
+        const price = Number(res.price);
+        if (!Number.isFinite(price)) return;
+        const change = Number(res.change);
+        const changePercent = Number(res.changePercent);
+        setLivePrices((prev) => ({
+          ...prev,
+          [assetId]: {
+            price,
+            change: Number.isFinite(change) ? change : null,
+            changePercent: Number.isFinite(changePercent) ? changePercent : null,
+          },
+        }));
+      } catch {
+        // Keep last known values on transient errors (rate limits, etc.).
+      }
+    };
+
+    const runCycle = () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      pollable.forEach((a: any, i: number) => {
+        setTimeout(() => {
+          if (!cancelled) fetchOne(a.id);
+        }, i * STAGGER_MS);
+      });
+    };
+
+    runCycle();
+    const interval = setInterval(runCycle, POLL_MS);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) runCycle();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [assets]);
 
   const loadDiscoverData = async () => {
     try {
@@ -956,73 +1106,7 @@ export function PlatformDiscover() {
                               )}
                             </div>
                           )}
-                          {(asset.lastPrice !== undefined && asset.lastPrice !== null) || (asset.price !== undefined) ? (
-                            <div style={{ marginBottom: '16px' }}>
-                              <div style={{
-                                fontSize: '24px',
-                                fontWeight: '700',
-                                color: '#111827',
-                                marginBottom: '8px',
-                              }}>
-                                {(asset.lastPrice !== undefined && asset.lastPrice !== null)
-                                  ? typeof asset.lastPrice === 'number'
-                                    ? asset.lastPrice.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                    : asset.lastPrice
-                                  : typeof asset.price === 'number'
-                                    ? asset.price.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                    : asset.price}
-                                {asset.currency && ` ${asset.currency}`}
-                              </div>
-
-                              {(asset.priceChangePercent !== undefined && asset.priceChangePercent !== null) ||
-                               (asset.priceChange !== undefined && asset.priceChange !== null) ||
-                               (asset.changePercent !== undefined) ? (
-                                <div style={{
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  gap: '8px',
-                                  flexWrap: 'wrap',
-                                }}>
-                                  {(asset.priceChange !== undefined && asset.priceChange !== null) && (
-                                    <div style={{
-                                      fontSize: '14px',
-                                      fontWeight: '600',
-                                      color: (asset.priceChange || 0) >= 0 ? '#10b981' : '#ef4444',
-                                    }}>
-                                      {(asset.priceChange || 0) >= 0 ? '+' : ''}
-                                      {typeof asset.priceChange === 'number'
-                                        ? asset.priceChange.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                        : asset.priceChange}
-                                    </div>
-                                  )}
-
-                                  {(asset.priceChangePercent !== undefined && asset.priceChangePercent !== null) ? (
-                                    <div style={{
-                                      fontSize: '14px',
-                                      fontWeight: '600',
-                                      color: (asset.priceChangePercent || 0) >= 0 ? '#10b981' : '#ef4444',
-                                    }}>
-                                      ({(asset.priceChangePercent || 0) >= 0 ? '+' : ''}
-                                      {typeof asset.priceChangePercent === 'number'
-                                        ? asset.priceChangePercent.toFixed(2)
-                                        : asset.priceChangePercent}%)
-                                    </div>
-                                  ) : asset.changePercent !== undefined && (
-                                    <div style={{
-                                      fontSize: '14px',
-                                      fontWeight: '600',
-                                      color: (asset.changePercent || 0) >= 0 ? '#10b981' : '#ef4444',
-                                    }}>
-                                      ({(asset.changePercent || 0) >= 0 ? '+' : ''}
-                                      {typeof asset.changePercent === 'number'
-                                        ? asset.changePercent.toFixed(2)
-                                        : asset.changePercent}%)
-                                    </div>
-                                  )}
-                                </div>
-                              ) : null}
-                            </div>
-                          ) : null}
+                          <AssetPriceBlock asset={asset} live={livePrices[asset.id]} />
                         </CardContent>
                       </Card>
                     );
@@ -1681,77 +1765,7 @@ export function PlatformDiscover() {
                       )}
                       
                       {/* Price and Change */}
-                      {(asset.lastPrice !== undefined && asset.lastPrice !== null) || (asset.price !== undefined) ? (
-                        <div style={{ marginBottom: '16px' }}>
-                          {/* Current Price */}
-                          <div style={{
-                            fontSize: '24px',
-                            fontWeight: '700',
-                            color: '#111827',
-                            marginBottom: '8px',
-                          }}>
-                            {(asset.lastPrice !== undefined && asset.lastPrice !== null) 
-                              ? typeof asset.lastPrice === 'number' 
-                                ? asset.lastPrice.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                : asset.lastPrice
-                              : typeof asset.price === 'number' 
-                                ? asset.price.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                : asset.price}
-                            {asset.currency && ` ${asset.currency}`}
-                          </div>
-                          
-                          {/* Price Change and Percentage */}
-                          {(asset.priceChangePercent !== undefined && asset.priceChangePercent !== null) || 
-                           (asset.priceChange !== undefined && asset.priceChange !== null) ||
-                           (asset.changePercent !== undefined) ? (
-                            <div style={{
-                              display: 'flex',
-                              alignItems: 'center',
-                              gap: '8px',
-                              flexWrap: 'wrap',
-                            }}>
-                              {/* Price Change (absolute) */}
-                              {(asset.priceChange !== undefined && asset.priceChange !== null) && (
-                                <div style={{
-                                  fontSize: '14px',
-                                  fontWeight: '600',
-                                  color: (asset.priceChange || 0) >= 0 ? '#10b981' : '#ef4444',
-                                }}>
-                                  {(asset.priceChange || 0) >= 0 ? '+' : ''}
-                                  {typeof asset.priceChange === 'number' 
-                                    ? asset.priceChange.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-                                    : asset.priceChange}
-                                </div>
-                              )}
-                              
-                              {/* Price Change Percentage */}
-                              {(asset.priceChangePercent !== undefined && asset.priceChangePercent !== null) ? (
-                                <div style={{
-                                  fontSize: '14px',
-                                  fontWeight: '600',
-                                  color: (asset.priceChangePercent || 0) >= 0 ? '#10b981' : '#ef4444',
-                                }}>
-                                  ({(asset.priceChangePercent || 0) >= 0 ? '+' : ''}
-                                  {typeof asset.priceChangePercent === 'number' 
-                                    ? asset.priceChangePercent.toFixed(2)
-                                    : asset.priceChangePercent}%)
-                                </div>
-                              ) : asset.changePercent !== undefined && (
-                                <div style={{
-                                  fontSize: '14px',
-                                  fontWeight: '600',
-                                  color: (asset.changePercent || 0) >= 0 ? '#10b981' : '#ef4444',
-                                }}>
-                                  ({(asset.changePercent || 0) >= 0 ? '+' : ''}
-                                  {typeof asset.changePercent === 'number' 
-                                    ? asset.changePercent.toFixed(2)
-                                    : asset.changePercent}%)
-                                </div>
-                              )}
-                            </div>
-                          ) : null}
-                        </div>
-                      ) : null}
+                      <AssetPriceBlock asset={asset} live={livePrices[asset.id]} />
                     </CardContent>
                   </Card>
                 );

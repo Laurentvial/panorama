@@ -100,6 +100,7 @@ urlpatterns = [
     path('assets/get-logo/', api_views.asset_get_logo, name='asset-get-logo'),  # Specific route before generic
     path('assets/<str:asset_id>/upload-logo/', api_views.asset_upload_logo, name='asset-upload-logo'),
     path('assets/<str:asset_id>/update-price/', api_views.asset_update_price, name='asset-update-price'),
+    path('assets/<str:asset_id>/live-quote/', api_views.asset_live_quote, name='asset-live-quote'),
     path('assets/<str:asset_id>/delete/', api_views.asset_delete, name='asset-delete'),
     path('assets/<str:asset_id>/', api_views.asset_detail, name='asset-detail'),
     path('clients/<str:client_id>/assets/', api_views.client_assets, name='client-assets'),

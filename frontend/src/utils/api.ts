@@ -181,6 +181,11 @@ function getCacheKey(endpoint: string, options: RequestInit): string {
 /** Client-specific mutable lists: never cache GET (key ignores auth, stale data is confusing). */
 function shouldSkipGetResponseCache(endpoint: string): boolean {
   const path = endpoint.split('?')[0];
+  // Live asset quotes must never be served from the client cache: polling relies
+  // on hitting the backend each time (the backend has its own short TTL cache).
+  if (path.includes('/live-quote/')) {
+    return true;
+  }
   if (path === '/api/client/successors' || path === '/api/client/successors/') {
     return true;
   }

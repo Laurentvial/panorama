@@ -6054,6 +6054,174 @@ def alpha_vantage_quote(request, symbol):
     
     return Response(quote, status=status.HTTP_200_OK)
 
+
+# In-process TTL cache for live quotes (shared across clients/cards to protect API quota).
+# Key: symbol upper. Value: (expires_at_epoch, payload_dict).
+_LIVE_QUOTE_CACHE: dict = {}
+_LIVE_QUOTE_TTL_SECONDS = 15
+
+
+def _get_live_quote_for_asset(asset) -> dict | None:
+    """
+    Best-effort live quote for one Asset, using the same source logic as
+    refresh_external_asset_prices._update_one_asset_price.
+
+    Returns a uniform dict {price, change, changePercent, currency, symbol, source}
+    or None when no quote is available.
+    """
+    import time as _time
+    from api.alpha_vantage_service import (
+        get_crypto_quote_alpha_vantage,
+        get_forex_metal_quote_with_fallback,
+        get_stock_quote_with_fallback,
+        _normalize_metal_symbol,
+    )
+
+    symbol_upper = (getattr(asset, 'alpha_vantage_symbol', '') or '').strip().upper()
+    if not symbol_upper:
+        return None
+
+    asset_type = (getattr(asset, 'type', '') or '').strip().lower()
+    currency = (getattr(asset, 'currency', '') or 'USD').strip().upper() or 'USD'
+
+    # Shared TTL cache (protects provider quota when many clients/cards poll).
+    cache_key = f"{asset_type}:{symbol_upper}:{currency}"
+    now = _time.time()
+    cached = _LIVE_QUOTE_CACHE.get(cache_key)
+    if cached and cached[0] > now:
+        return cached[1]
+
+    price = None
+    change = None
+    change_percent = None
+    source = None
+
+    try:
+        if asset_type == 'crypto':
+            quote = get_crypto_quote_alpha_vantage(symbol_upper)
+            if quote and quote.get('price'):
+                price = float(quote['price'])
+                change = quote.get('change')
+                cp = quote.get('change_percent')
+                change_percent = float(cp) if cp not in (None, '') else None
+                source = 'crypto'
+        else:
+            symbol_normalized = _normalize_metal_symbol(symbol_upper)
+            is_fx = symbol_normalized in ['XAU', 'XAG'] or (getattr(asset, 'exchange', '') or '').strip().upper() == 'FOREX'
+            if is_fx:
+                fx_quote = get_forex_metal_quote_with_fallback(symbol_normalized, currency)
+                if fx_quote and fx_quote.get('exchange_rate'):
+                    price = float(fx_quote['exchange_rate'])
+                    change = fx_quote.get('change')
+                    cp = fx_quote.get('change_percent')
+                    change_percent = float(cp) if cp not in (None, '') else None
+                    source = 'forex'
+            else:
+                quote = get_stock_quote_with_fallback(symbol_upper)
+                if quote and quote.get('price'):
+                    price = float(quote['price'])
+                    change = quote.get('change')
+                    cp = quote.get('change_percent')
+                    change_percent = float(cp) if cp not in (None, '') else None
+                    source = 'stock'
+    except Exception:
+        return None
+
+    if price is None:
+        return None
+
+    try:
+        change = float(change) if change not in (None, '') else None
+    except (TypeError, ValueError):
+        change = None
+
+    payload = {
+        'symbol': symbol_upper,
+        'price': price,
+        'change': change,
+        'changePercent': change_percent,
+        'currency': currency,
+        'source': source,
+    }
+
+    _LIVE_QUOTE_CACHE[cache_key] = (now + _LIVE_QUOTE_TTL_SECONDS, payload)
+    return payload
+
+
+@api_view(['GET'])
+@authentication_classes([])  # Disable authentication - we validate client/JWT tokens manually below
+@permission_classes([AllowAny])
+def asset_live_quote(request, asset_id):
+    """
+    Live quote for a single external asset, accessible to authenticated clients.
+
+    Handles stocks, crypto and forex/metals. Uses a short in-process TTL cache
+    (shared across clients) to avoid exhausting provider API quotas when many
+    clients poll simultaneously. Best-effort: also refreshes Asset.last_price.
+    """
+    # Auth: either a valid client_ token or a valid JWT (mirrors asset_detail).
+    auth_header = request.headers.get('Authorization', '')
+    token = auth_header.replace('Bearer ', '') if auth_header.startswith('Bearer ') else request.GET.get('token', '')
+    is_client_token = token and token.startswith('client_')
+
+    if is_client_token:
+        client_id = token.replace('client_', '')
+        try:
+            client = Client.objects.get(id=client_id)
+            if not client.active:
+                return Response({'error': 'Accès refusé'}, status=status.HTTP_403_FORBIDDEN)
+        except Client.DoesNotExist:
+            return Response({'error': 'Token invalide'}, status=status.HTTP_401_UNAUTHORIZED)
+    elif auth_header.startswith('Bearer '):
+        from rest_framework_simplejwt.authentication import JWTAuthentication
+        jwt_auth = JWTAuthentication()
+        try:
+            validated_token = jwt_auth.get_validated_token(token)
+            user = jwt_auth.get_user(validated_token)
+            if not (user and user.is_authenticated):
+                return Response({'error': 'Authentification requise'}, status=status.HTTP_401_UNAUTHORIZED)
+            request.user = user
+        except Exception:
+            return Response({'error': 'Authentification requise'}, status=status.HTTP_401_UNAUTHORIZED)
+    else:
+        return Response({'error': 'Authentification requise'}, status=status.HTTP_401_UNAUTHORIZED)
+
+    asset = get_object_or_404(Asset, id=asset_id)
+
+    quote = _get_live_quote_for_asset(asset)
+    if not quote:
+        return Response(
+            {'error': f'Cotation indisponible pour {asset.alpha_vantage_symbol or asset_id}'},
+            status=status.HTTP_404_NOT_FOUND,
+        )
+
+    # Best-effort persist so the stored price and the cron rotation benefit too.
+    # Only write when the price actually changed to avoid hammering the DB when
+    # many clients poll a value already served from the shared TTL cache.
+    try:
+        prev_price = float(asset.last_price) if asset.last_price is not None else None
+        if prev_price is None or prev_price != float(quote['price']):
+            asset.last_price = quote['price']
+            asset.last_price_update = timezone.now()
+            update_fields = ['last_price', 'last_price_update']
+            if quote.get('change') is not None:
+                asset.price_change = quote['change']
+                update_fields.append('price_change')
+            if quote.get('changePercent') is not None:
+                asset.price_change_percent = quote['changePercent']
+                update_fields.append('price_change_percent')
+            asset.save(update_fields=update_fields)
+        if asset.last_price_update is not None:
+            quote['lastPriceUpdate'] = asset.last_price_update.isoformat()
+    except Exception:
+        pass
+
+    response = Response(quote, status=status.HTTP_200_OK)
+    # Let the frontend cache layer treat this as short-lived.
+    response['Cache-Control'] = f'max-age={_LIVE_QUOTE_TTL_SECONDS}'
+    return response
+
+
 def _get_fx_rate(from_currency: str, to_currency: str) -> float | None:
     """Get FX rate from_currency -> to_currency. Returns None on failure."""
     from_ccy = (from_currency or '').strip().upper()

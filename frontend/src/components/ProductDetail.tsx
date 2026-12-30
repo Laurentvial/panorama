@@ -11,7 +11,9 @@ import { ChevronLeft, TrendingUp, TrendingDown, BarChart3, FileText, Newspaper, 
 import '../styles/Modal.css';
 import '../styles/ProductDetail.css';
 import '../styles/PlatformPortfolio.css';
+import '../styles/PriceFlash.css';
 import { apiCall } from '../utils/api';
+import { usePriceFlash } from '../hooks/usePriceFlash';
 import { toast } from 'sonner';
 import { useUser } from '../contexts/UserContext';
 import { useIsMobile, useIsPhone } from './ui/use-mobile';
@@ -58,6 +60,11 @@ export function ProductDetail() {
   const [fxRateEurToAsset, setFxRateEurToAsset] = useState<number>(1);
   const [fxLoading, setFxLoading] = useState(false);
   const [fxError, setFxError] = useState<string | null>(null);
+  // Live quote for external assets (auto-refreshed while the client is on the page).
+  const [liveQuote, setLiveQuote] = useState<{ price: number | null; change: number | null; changePercent: number | null } | null>(null);
+  // Green/red flash when the live price changes (hook kept above early returns).
+  const priceFlashDirection = usePriceFlash(liveQuote?.price ?? null);
+  const priceFlashClass = priceFlashDirection ? `price-flash price-flash-${priceFlashDirection}` : '';
   const [showCGVModal, setShowCGVModal] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const signatureCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -286,6 +293,50 @@ export function ProductDetail() {
       cancelled = true;
     };
   }, [showTradeModal, dataType, tradeAssetCurrency]);
+
+  // Live price polling for external assets: refresh the quote every ~15s while
+  // the client is viewing the asset page, pausing when the tab is hidden.
+  useEffect(() => {
+    if (dataType !== 'asset' || !id) {
+      setLiveQuote(null);
+      return;
+    }
+
+    let cancelled = false;
+    const POLL_MS = 15000;
+
+    const fetchQuote = async () => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      try {
+        const res: any = await apiCall(`/api/assets/${id}/live-quote/`, { method: 'GET' });
+        if (cancelled || !res) return;
+        const price = Number(res.price);
+        if (!Number.isFinite(price)) return;
+        const change = Number(res.change);
+        const changePercent = Number(res.changePercent);
+        setLiveQuote({
+          price,
+          change: Number.isFinite(change) ? change : null,
+          changePercent: Number.isFinite(changePercent) ? changePercent : null,
+        });
+      } catch {
+        // Keep the last known values on transient errors (rate limits, etc.).
+      }
+    };
+
+    fetchQuote();
+    const interval = setInterval(fetchQuote, POLL_MS);
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && !document.hidden) fetchQuote();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
+    return () => {
+      cancelled = true;
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, [dataType, id]);
 
   const loadCategories = async () => {
     try {
@@ -2263,9 +2314,19 @@ export function ProductDetail() {
   };
 
   const isCrypto = getAssetType() === 'crypto';
-  const price = parseFinancialValue(asset?.price || asset?.lastPrice || 0);
-  const priceChange = parseFinancialValue(asset?.priceChange || asset?.change || 0);
-  const priceChangePercent = parseFinancialValue(asset?.priceChangePercent || asset?.changePercent || 0);
+  // Prefer the live-polled quote when available, falling back to the stored values.
+  const price =
+    liveQuote?.price != null && Number.isFinite(liveQuote.price)
+      ? liveQuote.price
+      : parseFinancialValue(asset?.price || asset?.lastPrice || 0);
+  const priceChange =
+    liveQuote?.change != null && Number.isFinite(liveQuote.change)
+      ? liveQuote.change
+      : parseFinancialValue(asset?.priceChange || asset?.change || 0);
+  const priceChangePercent =
+    liveQuote?.changePercent != null && Number.isFinite(liveQuote.changePercent)
+      ? liveQuote.changePercent
+      : parseFinancialValue(asset?.priceChangePercent || asset?.changePercent || 0);
   const displayedChangePercent =
     typeof timeframePerformance?.percent === 'number' && Number.isFinite(timeframePerformance.percent)
       ? timeframePerformance.percent
@@ -2550,7 +2611,9 @@ export function ProductDetail() {
               gap: isMobile ? '12px' : '20px',
               flexWrap: 'wrap',
             }}>
-              <div style={{ 
+              <div
+                className={priceFlashClass}
+                style={{ 
                 fontSize: isMobile ? '18px' : '20px', 
                 fontWeight: 'bold', 
                 color: priceChangePercent >= 0 ? 'var(--platform-button-bg)' : '#ef4444' 

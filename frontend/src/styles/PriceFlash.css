@@ -1,0 +1,41 @@
+/* Transient green/red flash applied when a live asset price changes. */
+
+.price-flash {
+  border-radius: 6px;
+  padding: 0 4px;
+  margin: 0 -4px;
+  transition: background-color 0.3s ease-out;
+}
+
+.price-flash-up {
+  animation: priceFlashUp 0.9s ease-out;
+}
+
+.price-flash-down {
+  animation: priceFlashDown 0.9s ease-out;
+}
+
+@keyframes priceFlashUp {
+  0% {
+    background-color: rgba(16, 185, 129, 0.35);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@keyframes priceFlashDown {
+  0% {
+    background-color: rgba(239, 68, 68, 0.35);
+  }
+  100% {
+    background-color: transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .price-flash-up,
+  .price-flash-down {
+    animation: none;
+  }
+}
