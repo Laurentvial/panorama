@@ -1,7 +1,5 @@
-import React from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useJitteredPrice } from '../hooks/useJitteredPrice';
-import { usePriceFlash } from '../hooks/usePriceFlash';
-import '../styles/PriceFlash.css';
 
 interface LivePriceNumberProps {
   /** True current price (null when unavailable / non-numeric). */
@@ -35,7 +33,6 @@ export function LivePriceNumber({
 }: LivePriceNumberProps) {
   const display = useJitteredPrice(realPrice, previousHint, intervalMs);
   const flashDirection = usePriceFlash(display);
-  const flashClass = flashDirection ? `price-flash price-flash-${flashDirection}` : '';
 
   const value = display != null && Number.isFinite(display) ? display : realPrice;
 
@@ -44,8 +41,20 @@ export function LivePriceNumber({
       ? value.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
       : fallback ?? null;
 
+  // Drive the text color directly: green on an up-tick, red on a down-tick,
+  // easing back to the base color via a CSS transition. This is deterministic
+  // regardless of the base color or style precedence.
+  const flashColor =
+    flashDirection === 'up' ? '#10b981' : flashDirection === 'down' ? '#ef4444' : undefined;
+
+  const mergedStyle: React.CSSProperties = {
+    ...style,
+    transition: 'color 0.6s ease-out',
+    ...(flashColor ? { color: flashColor } : null),
+  };
+
   return (
-    <div className={`${className || ''} ${flashClass}`.trim()} style={style}>
+    <div className={className} style={mergedStyle}>
       {content}
       {value != null && Number.isFinite(value) && currency ? ` ${currency}` : ''}
     </div>
