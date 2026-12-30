@@ -13,7 +13,7 @@ import '../styles/ProductDetail.css';
 import '../styles/PlatformPortfolio.css';
 import '../styles/PriceFlash.css';
 import { apiCall } from '../utils/api';
-import { usePriceFlash } from '../hooks/usePriceFlash';
+import { LivePriceNumber } from './LivePriceNumber';
 import { toast } from 'sonner';
 import { useUser } from '../contexts/UserContext';
 import { useIsMobile, useIsPhone } from './ui/use-mobile';
@@ -62,9 +62,6 @@ export function ProductDetail() {
   const [fxError, setFxError] = useState<string | null>(null);
   // Live quote for external assets (auto-refreshed while the client is on the page).
   const [liveQuote, setLiveQuote] = useState<{ price: number | null; change: number | null; changePercent: number | null } | null>(null);
-  // Green/red flash when the live price changes (hook kept above early returns).
-  const priceFlashDirection = usePriceFlash(liveQuote?.price ?? null);
-  const priceFlashClass = priceFlashDirection ? `price-flash price-flash-${priceFlashDirection}` : '';
   const [showCGVModal, setShowCGVModal] = useState(false);
   const [signature, setSignature] = useState<string | null>(null);
   const signatureCanvasRef = useRef<HTMLCanvasElement>(null);
@@ -2611,15 +2608,15 @@ export function ProductDetail() {
               gap: isMobile ? '12px' : '20px',
               flexWrap: 'wrap',
             }}>
-              <div
-                className={priceFlashClass}
-                style={{ 
-                fontSize: isMobile ? '18px' : '20px', 
-                fontWeight: 'bold', 
-                color: priceChangePercent >= 0 ? 'var(--platform-button-bg)' : '#ef4444' 
-              }}>
-                {price.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
-              </div>
+              <LivePriceNumber
+                realPrice={Number.isFinite(price) ? price : null}
+                previousHint={Number.isFinite(price) && Number.isFinite(priceChange) && priceChange !== 0 ? price - priceChange : null}
+                style={{
+                  fontSize: isMobile ? '18px' : '20px',
+                  fontWeight: 'bold',
+                  color: priceChangePercent >= 0 ? 'var(--platform-button-bg)' : '#ef4444',
+                }}
+              />
               <div style={{ 
                 fontSize: isMobile ? '12px' : '14px', 
                 color: priceChangePercent >= 0 ? 'var(--platform-button-bg)' : '#ef4444' 

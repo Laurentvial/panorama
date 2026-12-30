@@ -11,7 +11,7 @@ import { MdPadding } from 'react-icons/md';
 import { useIsMobile } from './ui/use-mobile';
 import { logPlatformAction } from '../utils/platformLogger';
 import { formatSubcategoryForDisplay } from './transactionUtils';
-import { usePriceFlash } from '../hooks/usePriceFlash';
+import { LivePriceNumber } from './LivePriceNumber';
 import '../styles/PlatformPortfolio.css';
 import '../styles/PriceFlash.css';
 
@@ -29,9 +29,8 @@ function AssetPriceBlock({ asset, live }: { asset: any; live?: LiveQuote }) {
       ? live.changePercent
       : asset.priceChangePercent;
 
-  const flashValue = typeof price === 'number' ? price : Number(price);
-  const flashDirection = usePriceFlash(Number.isFinite(flashValue) ? flashValue : null);
-  const flashClass = flashDirection ? `price-flash price-flash-${flashDirection}` : '';
+  const numericPrice = typeof price === 'number' ? price : Number(price);
+  const numericChange = typeof priceChange === 'number' ? priceChange : Number(priceChange);
 
   if (!((asset.lastPrice !== undefined && asset.lastPrice !== null) || asset.price !== undefined)) {
     return null;
@@ -39,15 +38,13 @@ function AssetPriceBlock({ asset, live }: { asset: any; live?: LiveQuote }) {
 
   return (
     <div style={{ marginBottom: '16px' }}>
-      <div
-        className={flashClass}
+      <LivePriceNumber
+        realPrice={Number.isFinite(numericPrice) ? numericPrice : null}
+        previousHint={Number.isFinite(numericPrice) && Number.isFinite(numericChange) && numericChange !== 0 ? numericPrice - numericChange : null}
+        currency={asset.currency || null}
+        fallback={price}
         style={{ fontSize: '24px', fontWeight: '700', color: '#111827', marginBottom: '8px' }}
-      >
-        {typeof price === 'number'
-          ? price.toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-          : price}
-        {asset.currency && ` ${asset.currency}`}
-      </div>
+      />
 
       {(priceChangePercent !== undefined && priceChangePercent !== null) ||
       (priceChange !== undefined && priceChange !== null) ||
